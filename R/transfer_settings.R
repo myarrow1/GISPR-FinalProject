@@ -31,6 +31,14 @@ transfer_settings <- expand.grid(
   )
 transfer_settings$setting_id <- seq_len(nrow(transfer_settings))
 
+# Shared corridors (step 4b): two routes share a corridor where at least
+# corridor_min_stops consecutive stops of one route lie within corridor_match_m
+# of the other route's path. Transfers inside a corridor are kept only where the
+# routes split: the last shared stop when they travel the same way, the first
+# shared stop when they travel opposite ways.
+corridor_match_m   <- 30
+corridor_min_stops <- 3
+
 # Limits used when precomputing
 max_transfer_dist_m <- max(transfer_settings$max_dist_m)   # about 402 m (5 min at 3 mph)
 max_transfer_gap_s  <- (max(buffer_options_min) + max(walk_options_min) + link_extra_min) * 60   # 12 min
