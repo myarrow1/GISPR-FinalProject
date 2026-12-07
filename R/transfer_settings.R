@@ -1,0 +1,36 @@
+#===========================================================
+# Transfer settings shared by the pipeline scripts and the app.
+# Source with: source(here::here("R", "transfer_settings.R"))
+#
+# A transfer from an arrival to a departure is feasible when:
+#   1. distance <= walk_time_min * walking speed        (the stop is close enough)
+#   2. departure - arrival >= buffer_min + actual walk + link_extra
+#      where actual walk = distance / walking speed     (the rider makes it)
+# link_extra is added once when exactly one side of the transfer is Link
+# (time between a station entrance and the platform). It lengthens the required
+# gap only; it does not reduce the distance allowed.
+#===========================================================
+
+buffer_options_min <- c(1, 3, 5)   # transfer buffer, minutes
+walk_options_min   <- c(1, 3, 5)   # maximum walk time, minutes
+speed_options_mph  <- c(1, 2, 3)   # walking speed, miles per hour
+
+link_extra_min <- 2                # fixed extra minutes for a bus/streetcar <-> Link transfer
+
+mph_to_m_per_s <- 0.44704
+
+# All 27 combinations, with the distance each allows
+transfer_settings <- expand.grid(
+  buffer_min = buffer_options_min,
+  walk_min   = walk_options_min,
+  speed_mph  = speed_options_mph
+) |>
+  transform(
+    speed_m_per_s = speed_mph * mph_to_m_per_s,
+    max_dist_m    = walk_min * 60 * speed_mph * mph_to_m_per_s
+  )
+transfer_settings$setting_id <- seq_len(nrow(transfer_settings))
+
+# Limits used when precomputing
+max_transfer_dist_m <- max(transfer_settings$max_dist_m)   # about 402 m (5 min at 3 mph)
+max_transfer_gap_s  <- (max(buffer_options_min) + max(walk_options_min) + link_extra_min) * 60   # 12 min
