@@ -1,0 +1,11 @@
+# R session files
+.Rhistory
+.RData
+.Rproj.user/
+.Ruserdata
+
+# Downloaded feeds and generated data (large; rebuilt by scripts/)
+inputs/*
+!inputs/.gitkeep
+outputs/*
+!outputs/.gitkeep
