@@ -100,10 +100,15 @@ if (any(abs(date_check$pct_of_typical - 100) > 5)) {
 #-----------------------------------------------------------
 # 2. Routes and trips to leave out
 #-----------------------------------------------------------
-# Water taxi (route_type 4) and the Seattle Streetcar (route_type 0 in the KCM feed).
-# Link (route_type 0) comes from the ST feed, so it is kept.
+# Leave out:
+#   - the water taxi (route_type 4)
+#   - Sounder commuter rail, N and S Lines (route_type 2)
+#   - the T Line in Tacoma (ST feed, route_type 0)
+# Kept: Link 1 and 2 Lines, and the Seattle Streetcar (route_type 0 in the KCM feed).
 excluded_routes <- routes_info %>%
-  filter(route_type == 4 | (route_type == 0 & feed == "KCM"))
+  filter(route_type == 4 |
+           route_type == 2 |
+           (feed == "ST" & route_short_name == "T Line"))
 message("Excluded routes:")
 print(excluded_routes %>% select(route_short_name, route_desc))
 
@@ -217,7 +222,8 @@ summary_by_night <- night_trips %>%
     trip_runs   = n(),
     routes      = n_distinct(route_id),
     bus_routes  = n_distinct(route_id[route_type == 3]),
-    rail_routes = n_distinct(route_id[route_type %in% c(0, 2)]),
+    rail_routes = n_distinct(route_id[route_type == 0]),   # Link and streetcar
+    rail_names  = paste(sort(unique(route_short_name[route_type == 0])), collapse = ", "),
     .groups = "drop"
   ) %>%
   left_join(night_stop_events %>% count(night, name = "stop_events"), by = "night")
