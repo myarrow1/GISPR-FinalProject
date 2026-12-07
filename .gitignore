@@ -9,3 +9,9 @@ inputs/*
 !inputs/.gitkeep
 outputs/*
 !outputs/.gitkeep
+
+# Generated app data (rebuilt by scripts/07_app_data.R)
+app/data/
+
+# Local launch config for the Claude browser preview (machine-specific R path)
+.claude/launch.json
