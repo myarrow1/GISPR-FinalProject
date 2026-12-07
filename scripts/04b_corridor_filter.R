@@ -4,18 +4,26 @@
 # Where two routes run along the same corridor, a transfer between them is only
 # useful where they split. For every pair of route patterns (shapes) this script
 # finds stretches where one route's stops lie along the other route's path, and
-# lists the arrival stops where transfers should be dropped.
+# lists the stops where transfers should be dropped. Each transfer A -> B is
+# checked from both sides.
 #
-# For a rider arriving on pattern P and transferring to pattern Q:
-#   - same direction (P's stops move forward along Q's path): keep only the LAST
-#     shared stop, where the routes split. Earlier shared stops are dropped.
-#   - opposite direction (P moves backward along Q's path): keep only the FIRST
-#     shared stop, where P joins the stretch and Q leaves it. Later shared stops
+# Arrival side: A's stops along B's path.
+#   - same direction (A moves forward along B's path): keep only the LAST shared
+#     stop, where the routes split. Earlier shared stops are dropped.
+#   - opposite direction (A moves backward along B's path): keep only the FIRST
+#     shared stop, where A joins the stretch and B leaves it. Later shared stops
 #     would mean doubling back.
-#   - stretches shorter than corridor_min_stops stops are not corridors: nothing dropped.
+# Departure side: B's stops along A's path.
+#   - in either direction, boarding B is kept only at the LAST stop of B's shared
+#     stretch, where B leaves A's path. Boarding earlier means B keeps running along
+#     A's path: the rider could have stayed on A, or is doubling back. This also
+#     catches turnbacks at terminals whose arrival and departure platforms are too
+#     far apart for the arrival-side check (e.g. Lynnwood City Center).
+# Stretches shorter than corridor_min_stops stops are not corridors: nothing dropped.
 #
 # Inputs:  outputs/merged_gtfs.rds, outputs/night_trips.rds, outputs/route_shapes_sf.rds
-# Outputs: outputs/corridor_drops.rds  (arrival shape, arrival stop, departure shape) to drop
+# Outputs: outputs/corridor_drops.rds  side ("arrival"/"departure"), shape at the stop,
+#                                      stop_id, other_shape: combinations to drop
 #          outputs/corridors.rds       one row per shared stretch, for checking and mapping
 #===========================================================
 library(tidyverse)
@@ -130,10 +138,21 @@ corridor_stops <- runs %>% filter(run_stops >= corridor_min_stops)
 #-----------------------------------------------------------
 # 4. Arrival stops to drop
 #-----------------------------------------------------------
-corridor_drops <- corridor_stops %>%
+# In corridor_stops, shape_from is the route whose stops are checked and shape_to
+# is the other route's path.
+arrival_drops <- corridor_stops %>%
   filter((direction == "same"     & k != last_k) |
          (direction == "opposite" & k != first_k)) %>%
-  distinct(shape_from, stop_id, shape_to, direction)
+  distinct(shape = shape_from, stop_id, other_shape = shape_to, direction) %>%
+  mutate(side = "arrival")
+
+departure_drops <- corridor_stops %>%
+  filter(k != last_k) %>%
+  distinct(shape = shape_from, stop_id, other_shape = shape_to, direction) %>%
+  mutate(side = "departure")
+
+corridor_drops <- bind_rows(arrival_drops, departure_drops) %>%
+  select(side, shape, stop_id, other_shape, direction)
 
 # One row per corridor, for checking and mapping
 stop_names <- st_drop_geometry(stop_pts) %>% select(stop_id, stop_name)
@@ -156,7 +175,8 @@ corridors <- corridor_stops %>%
 #-----------------------------------------------------------
 message("Shared stretches of ", corridor_min_stops, "+ stops: ", nrow(corridors))
 print(count(corridors, direction))
-message("Arrival stop / pattern combinations dropped: ", nrow(corridor_drops))
+message("Stop / pattern combinations dropped: ", nrow(arrival_drops), " arrival side, ",
+        nrow(departure_drops), " departure side")
 
 message("Link 1 Line <-> 2 Line:")
 print(corridors %>%
