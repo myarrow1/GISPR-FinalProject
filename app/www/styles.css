@@ -1,0 +1,108 @@
+/* Night transit dashboard styles */
+
+html, body { width: 100%; height: 100%; margin: 0; background: #0b0b0e; }
+#map { position: absolute; top: 0; bottom: 0; left: 0; right: 0; }
+.leaflet-container { background: #0b0b0e; }
+
+/* ---------- Control panel ---------- */
+.control-panel {
+  background: rgba(20, 20, 26, 0.9); color: #e6e6e6; padding: 14px 16px;
+  border-radius: 8px; width: 320px; font-family: system-ui, sans-serif; font-size: 13px;
+  max-height: calc(100vh - 24px); overflow-y: auto;
+}
+.control-panel h4 { margin-top: 0; font-weight: 600; }
+.control-panel h5 { margin: 12px 0 4px; font-weight: 600; color: #FDB71A; }
+.control-panel .stats { margin-top: 8px; line-height: 1.6; }
+.control-panel .stats b { color: #ffffff; }
+.control-panel .note { color: #9a9aa5; font-size: 12px; }
+.control-panel .radio-inline { margin-right: 6px; }
+.control-panel .form-group { margin-bottom: 6px; }
+
+/* Time slider: no built-in grid or end labels (they overlapped); custom tick row instead */
+.irs--shiny .irs-bar, .irs--shiny .irs-single { background: #FDB71A; border-color: #FDB71A; color: #111; }
+.irs--shiny .irs-min, .irs--shiny .irs-max { display: none; }
+.time-ticks {
+  display: flex; justify-content: space-between; margin: -8px 4px 6px;
+  color: #9a9aa5; font-size: 11px;
+}
+
+/* Play controls */
+.play-row { display: flex; gap: 6px; margin-bottom: 4px; }
+.play-row .btn {
+  flex: 1; padding: 4px 6px; font-size: 12px; background: #2a2a33; color: #e6e6e6;
+  border: 1px solid #3a3a45;
+}
+.play-row .btn:hover { background: #3a3a45; color: #ffffff; }
+.play-row .btn.active { background: #FDB71A; color: #111; border-color: #FDB71A; }
+
+/* Cumulative chart */
+.chart-title { margin-top: 10px; color: #9a9aa5; font-size: 12px; }
+.chart-title b { color: #ffffff; }
+
+/* ---------- Legend (a Leaflet control) ---------- */
+.map-legend {
+  background: rgba(20, 20, 26, 0.9); color: #e6e6e6; padding: 8px 10px; border-radius: 6px;
+  font: 12px system-ui, sans-serif; line-height: 1.7;
+}
+.map-legend .title { font-weight: 600; margin-bottom: 2px; }
+.map-legend .row { display: flex; align-items: center; gap: 8px; }
+.map-legend .swatch { display: inline-block; width: 22px; border-radius: 2px; }
+.map-legend .hub-swatch {
+  display: inline-block; width: 10px; height: 10px; margin: 0 6px; border-radius: 50%;
+  background: #00E5FF; box-shadow: 0 0 6px 1px rgba(0, 229, 255, 0.6);
+}
+.map-legend .vehicle-swatch {
+  display: inline-block; width: 8px; height: 8px; margin: 0 7px; border-radius: 50%;
+  background: #111114; border: 1.5px solid #FDB71A;
+}
+.map-legend label { display: block; font-weight: normal; margin: 4px 0 0; cursor: pointer; }
+.map-legend .station-swatch {
+  display: inline-block; width: 8px; height: 8px; margin: 0 7px; border-radius: 50%;
+  background: #FFFFFF; border: 1px solid #0b0b0e;
+}
+.map-legend input { margin: 0 6px 0 0; vertical-align: middle; }
+
+/* ---------- Transfer hubs ---------- */
+.tx-icon { background: none; border: none; }
+.tx { position: relative; cursor: pointer; }
+.tx-dot {
+  position: absolute; left: 0; top: 0; border-radius: 50%;
+  background: rgba(0, 229, 255, 0.75); transform: translate(-50%, -50%);
+}
+/* Only the ten busiest hubs in a frame flash and glow */
+.tx-flash .tx-dot {
+  background: rgba(0, 229, 255, 0.9); box-shadow: 0 0 8px 2px rgba(0, 229, 255, 0.55);
+  animation: tx-pulse 0.9s ease-out;
+}
+.tx-top .tx-dot { background: #ffffff; box-shadow: 0 0 12px 4px rgba(0, 229, 255, 0.9); }
+.tx-far .tx-dot { box-shadow: none; }
+.tx-far .tx-top .tx-dot { box-shadow: 0 0 8px 3px rgba(0, 229, 255, 0.9); }
+
+.tx-label {
+  display: none; position: absolute; left: 9px; top: -9px; white-space: nowrap;
+  color: #ffffff; font: 600 12px system-ui, sans-serif;
+  text-shadow: 0 0 3px #000, 0 0 6px #000, 0 0 2px #000;
+}
+.tx-flash .tx-label { animation: tx-flash 0.9s ease-out; }
+.tx-top .tx-label { font-size: 13px; }
+/* First two routes of a label, in the colours their lines take on hover */
+.tx-label .r1 { color: #00E5FF; }
+.tx-label .r2 { color: #FF4FD8; }
+
+/* Which labels show: zoomed out only the busiest hub; at street level every hub.
+   The legend toggle (tx-nolabels) hides them all; hovering always shows one. */
+.tx-top .tx-label { display: block; }
+.tx-detail .tx-label { display: block; }
+.tx-nolabels .tx-label { display: none; }
+.tx:hover .tx-label { display: block !important; }
+
+@keyframes tx-pulse {
+  0%   { transform: translate(-50%, -50%) scale(2.4); opacity: 0; }
+  35%  { opacity: 1; }
+  100% { transform: translate(-50%, -50%) scale(1); opacity: 1; }
+}
+@keyframes tx-flash {
+  0%   { opacity: 0; }
+  30%  { opacity: 1; }
+  100% { opacity: 1; }
+}

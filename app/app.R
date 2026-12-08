@@ -1,12 +1,13 @@
 #===========================================================
 # Seattle-area night transit: King County Metro + Sound Transit
 #
-# Step 9: play button to animate the night, and transfer settings
-# (buffer, walk time, walking speed). The map adds and removes only the
-# routes and stops that change between frames, so animation stays smooth.
+# Map of routes running and transfers possible, by night and 5-minute frame,
+# 18:00 to 06:00. Play slowly or quickly through the night, change the transfer
+# settings, and follow the cumulative count of feasible transfers.
 #
 # Run from the project folder with: shiny::runApp("app")
 # Data comes from app/data/, written by scripts/07_app_data.R.
+# Styles are in www/styles.css; transfer symbols, vehicles and highlighting in www/transfers.js.
 #===========================================================
 library(shiny)
 library(leaflet)
@@ -25,7 +26,15 @@ stops             <- readRDS(file.path(data_dir, "stops.rds"))
 stop_routes       <- readRDS(file.path(data_dir, "stop_routes.rds"))
 transfers         <- readRDS(file.path(data_dir, "transfers.rds"))          # list, one table per night
 transfer_settings <- readRDS(file.path(data_dir, "transfer_settings.rds"))
+hubs              <- readRDS(file.path(data_dir, "hubs.rds"))               # where transfer symbols go
+vehicles          <- readRDS(file.path(data_dir, "vehicles.rds"))           # list, one table per night
 
+# Shape -> route lookup, sent to the browser once so it can highlight a route's lines
+shape_routes <- sf::st_drop_geometry(shapes)[, c("shape_id", "route_id")]
+
+#-----------------------------------------------------------
+# Settings
+#-----------------------------------------------------------
 night_choices <- c(
   "Weekday (Wed 9 – Thu 10 Dec)"   = "Weekday",
   "Friday (Fri 11 – Sat 12 Dec)"   = "Friday",
@@ -39,56 +48,66 @@ frame_s    <- 300
 night_t0   <- as.POSIXct("2000-01-01 18:00:00", tz = "UTC")
 last_frame <- 143
 
-# Milliseconds between frames when playing (144 frames: about 2.5 minutes per night)
-play_interval_ms <- 1000
+# Milliseconds between frames when playing
+play_slow_ms <- 1500   # whole night in about 3.5 minutes
+play_fast_ms <- 450    # whole night in about 1 minute
 
+flash_hubs <- 10   # the busiest hubs in a frame flash (their routes light up only on hover)
+
+# Base map: Esri Dark Gray Canvas (no API key). Its tiles stop at zoom 16, so zoom 17-18
+# enlarge the zoom-16 tiles. CARTO and Stadia dark maps reach zoom 20 but need an API key
+# or account.
 esri_canvas      <- "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/"
 esri_attribution <- "Tiles &copy; Esri &mdash; Esri, HERE, Garmin, &copy; OpenStreetMap contributors"
+max_tile_zoom    <- 16
+max_map_zoom     <- 18
 
-legend_items <- tibble::tribble(
-  ~label,         ~color,
-  "Metro bus",    "#FDB71A",
-  "RapidRide",    "#FF4D6D",
-  "ST Express",   "#7FB8FF",
-  "1 Line",       "#28813F",
-  "2 Line",       "#007CAD",
-  "Streetcar",    "#F47836"
-)
+# Legend: line colour and width for each service, plus the transfer symbol and a label toggle
+legend_html <- HTML(paste0(
+  '<div class="map-legend">',
+  '<div class="title">Service</div>',
+  paste0('<div class="row"><span class="swatch" style="background:', c("#FDB71A", "#E39A00", "#7FB8FF", "#28813F", "#007CAD", "#F47836"),
+         ';height:', c(2, 4, 2, 5, 5, 4), 'px"></span>',
+         c("Metro bus", "RapidRide", "ST Express", "1 Line", "2 Line", "Streetcar"), '</div>',
+         collapse = ""),
+  '<div class="row"><span class="hub-swatch"></span>Transfer hub</div>',
+  '<div class="row"><span class="station-swatch"></span>Link station</div>',
+  '<div class="row"><span class="vehicle-swatch"></span>Vehicle (last stop passed)</div>',
+  '<label><input type="checkbox" id="tx-labels-toggle" checked>Show transfer labels</label>',
+  '<label><input type="checkbox" id="tx-vehicles-toggle" checked>Show vehicles</label>',
+  '</div>'
+))
+
+time_ticks <- c("18:00", "21:00", "00:00", "03:00", "06:00")
+
+# Last-modified time of a file in www/, used to version its URL
+asset_version <- function(file) {
+  format(file.mtime(file.path("www", file)), "%Y%m%d%H%M%S")
+}
 
 #-----------------------------------------------------------
 # UI
 #-----------------------------------------------------------
 ui <- bootstrapPage(
-  tags$head(tags$style(HTML("
-    html, body { width: 100%; height: 100%; margin: 0; background: #0b0b0e; }
-    #map { position: absolute; top: 0; bottom: 0; left: 0; right: 0; }
-    .control-panel {
-      background: rgba(20, 20, 26, 0.88); color: #e6e6e6; padding: 14px 16px;
-      border-radius: 8px; width: 310px; font-family: system-ui, sans-serif; font-size: 13px;
-      max-height: calc(100vh - 24px); overflow-y: auto;
-    }
-    .control-panel h4 { margin-top: 0; font-weight: 600; }
-    .control-panel h5 { margin: 12px 0 4px; font-weight: 600; color: #FDB71A; }
-    .control-panel .stats { margin-top: 8px; line-height: 1.6; }
-    .control-panel .stats b { color: #ffffff; }
-    .control-panel .note { color: #9a9aa5; font-size: 12px; }
-    .control-panel .radio-inline { margin-right: 6px; }
-    .control-panel .form-group { margin-bottom: 6px; }
-    .irs--shiny .irs-bar, .irs--shiny .irs-single { background: #FDB71A; border-color: #FDB71A; color: #111; }
-    .slider-animate-button { color: #FDB71A; font-size: 18px; }
-    .leaflet-container { background: #0b0b0e; }
-    .info.legend { background: rgba(20, 20, 26, 0.88); color: #e6e6e6; }
-  "))),
+  tags$head(
+    # The version query makes browsers fetch the files again after they change
+    tags$link(rel = "stylesheet", href = paste0("styles.css?v=", asset_version("styles.css"))),
+    tags$script(src = paste0("transfers.js?v=", asset_version("transfers.js")))
+  ),
   leafletOutput("map", width = "100%", height = "100%"),
   absolutePanel(
     class = "control-panel", top = 12, right = 12, draggable = TRUE,
     h4("Night transit: Metro + Sound Transit"),
     selectInput("night", "Night", choices = night_choices, selected = "Weekday"),
-    sliderInput("time", "Time (press play to animate)",
+    sliderInput("time", "Time",
                 min = night_t0, max = night_t0 + last_frame * frame_s,
-                value = night_t0, step = frame_s,
-                timeFormat = "%H:%M", timezone = "+0000", width = "100%",
-                animate = animationOptions(interval = play_interval_ms, loop = FALSE)),
+                value = night_t0, step = frame_s, ticks = FALSE,
+                timeFormat = "%H:%M", timezone = "+0000", width = "100%"),
+    div(class = "time-ticks", lapply(time_ticks, span)),
+    div(class = "play-row",
+        actionButton("play_slow", "▶ Slow"),
+        actionButton("play_fast", "▶▶ Fast"),
+        actionButton("pause", "❚❚ Pause")),
     h5("Transfer settings"),
     radioButtons("buffer", "Transfer buffer", inline = TRUE,
                  choices = c("1 min" = 1, "3 min" = 3, "5 min" = 5), selected = 3),
@@ -97,7 +116,9 @@ ui <- bootstrapPage(
     radioButtons("speed", "Walking speed", inline = TRUE,
                  choices = c("1 mph" = 1, "2 mph" = 2, "3 mph" = 3), selected = 2),
     div(class = "note", textOutput("setting_note")),
-    div(class = "stats", htmlOutput("stats"))
+    div(class = "stats", htmlOutput("stats")),
+    div(class = "chart-title", htmlOutput("cumulative_title")),
+    plotOutput("cumulative", height = "120px")
   )
 )
 
@@ -129,6 +150,43 @@ server <- function(input, output, session) {
            " (+2 min to or from a Link platform).")
   })
 
+  #---------------- Playing: slow, fast, pause ----------------
+  play_ms <- reactiveVal(0)   # 0 = paused
+
+  start_playing <- function(ms) {
+    if (frame() >= last_frame) {   # at the end: start the night again
+      updateSliderInput(session, "time", value = night_t0,
+                        timeFormat = "%H:%M", timezone = "+0000")
+    }
+    play_ms(ms)
+  }
+  observeEvent(input$play_slow, start_playing(play_slow_ms))
+  observeEvent(input$play_fast, start_playing(play_fast_ms))
+  observeEvent(input$pause, play_ms(0))
+
+  observe({
+    ms <- play_ms()
+    req(ms > 0)
+    invalidateLater(ms)
+    isolate({
+      f <- frame()
+      if (f >= last_frame) {
+        play_ms(0)
+      } else {
+        updateSliderInput(session, "time", value = night_t0 + (f + 1) * frame_s,
+                          timeFormat = "%H:%M", timezone = "+0000")
+      }
+    })
+  })
+
+  # Show which play button is active
+  observe({
+    ms <- play_ms()
+    session$sendCustomMessage("play_state", list(
+      slow = ms == play_slow_ms, fast = ms == play_fast_ms
+    ))
+  })
+
   #---------------- What is running ----------------
   active_routes <- reactive({
     route_activity %>% filter(night == input$night, frame == frame())
@@ -147,7 +205,7 @@ server <- function(input, output, session) {
     stops %>% filter(stop_id %in% ids)
   })
 
-  # Transfers tonight under the selected setting (used for counts now, map symbols in step 11)
+  # Transfers tonight under the selected setting
   night_transfers <- reactive({
     tr <- transfers[[input$night]]
     tr[bitwAnd(tr$setting_mask, setting_bit()) > 0L, ]
@@ -160,24 +218,27 @@ server <- function(input, output, session) {
 
   #---------------- Base map, drawn once ----------------
   # Separate panes keep rail above bus lines however layers are added and removed.
-  # Esri Dark Gray Canvas needs no API key (CARTO's dark tiles show a watermark).
   output$map <- renderLeaflet({
-    leaflet(options = leafletOptions(preferCanvas = TRUE, zoomControl = TRUE)) %>%
+    tile_opts <- tileOptions(maxNativeZoom = max_tile_zoom, maxZoom = max_map_zoom)
+    leaflet(options = leafletOptions(preferCanvas = TRUE, zoomControl = TRUE,
+                                     maxZoom = max_map_zoom)) %>%
       addMapPane("bus_lines",  zIndex = 410) %>%
       addMapPane("rail_lines", zIndex = 420) %>%
       addMapPane("stop_dots",  zIndex = 430) %>%
       addMapPane("stations",   zIndex = 440) %>%
       addTiles(urlTemplate = paste0(esri_canvas, "World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"),
-               attribution = esri_attribution) %>%
+               attribution = esri_attribution, options = tile_opts) %>%
       addTiles(urlTemplate = paste0(esri_canvas, "World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}"),
-               options = tileOptions(opacity = 0.6)) %>%
+               options = tileOptions(maxNativeZoom = max_tile_zoom, maxZoom = max_map_zoom,
+                                     opacity = 0.6)) %>%
       setView(lng = -122.31, lat = 47.60, zoom = 11) %>%
-      addLegend(position = "bottomright", colors = legend_items$color,
-                labels = legend_items$label, opacity = 0.9, title = "Service") %>%
-      groupOptions("stops", zoomLevels = 14:20)   # bus/streetcar stops only when zoomed in
+      addControl(legend_html, position = "bottomright") %>%
+      groupOptions("stops", zoomLevels = 14:max_map_zoom) %>%   # bus/streetcar stops when zoomed in
+      htmlwidgets::onRender("function(el, x, data) { initTransfers(this, el, data); }",
+                            data = shape_routes)
   })
 
-  #---------------- Update only what changed ----------------
+  #---------------- Update only the routes and stops that changed ----------------
   drawn <- reactiveValues(shapes = character(0), stops = character(0))
 
   observe({
@@ -221,13 +282,63 @@ server <- function(input, output, session) {
       }
       if (nrow(new_link) > 0) {
         addCircleMarkers(proxy, data = new_link, layerId = ~paste0("stop_", stop_id),
-                         group = "stations", radius = 4, weight = 1.5,
-                         color = "#FFFFFF", fillColor = "#0b0b0e", fillOpacity = 1,
+                         group = "stations", radius = 3.5, weight = 1,
+                         color = "#0b0b0e", fillColor = "#FFFFFF", fillOpacity = 1,
                          label = ~paste0(station_name, " station"),
                          options = pathOptions(pane = "stations"))
       }
       drawn$stops <- st$stop_id
     })
+  })
+
+  #---------------- Transfer hubs for this frame ----------------
+  # One symbol per hub, sized by its number of transfers. The label lists the three
+  # most common route pairs; the first pair's two routes get their own colours.
+  frame_hubs <- reactive({
+    tr <- frame_transfers()
+    if (nrow(tr) == 0) return(NULL)
+    tr %>%
+      count(from_hub, from_route, to_route, from_name, to_name, name = "k") %>%
+      arrange(from_hub, desc(k), from_name, to_name) %>%
+      group_by(from_hub) %>%
+      summarise(
+        n          = sum(k),
+        from_names = paste(head(from_name, 3), collapse = "|"),
+        to_names   = paste(head(to_name, 3), collapse = "|"),
+        more       = max(n() - 3L, 0L),
+        r1 = from_route[1], r2 = to_route[1], n1 = from_name[1], n2 = to_name[1],
+        others     = paste(setdiff(unique(c(head(from_route, 3), head(to_route, 3))),
+                                   c(from_route[1], to_route[1])), collapse = ","),
+        .groups    = "drop"
+      ) %>%
+      inner_join(hubs, by = c("from_hub" = "hub_id")) %>%
+      arrange(desc(n)) %>%
+      mutate(
+        rank  = row_number(),
+        top   = rank == 1,
+        flash = rank <= flash_hubs,
+        size  = round(pmin(30, 6 + 3 * sqrt(n)), 1),
+        title = paste0(hub_name, ": ", n, if_else(n == 1, " transfer", " transfers"))
+      )
+  })
+
+  # Send the hubs to the browser after the route lines are updated (lower priority)
+  observe(priority = -1, {
+    req(input$map_zoom)
+    h <- frame_hubs()
+
+    hub_rows <- if (is.null(h)) list() else
+      purrr::transpose(as.list(h %>% select(lat, lng, size, title, flash, top, from_names,
+                                            to_names, more, r1, r2, n1, n2, others)))
+    session$sendCustomMessage("transfer_hubs", list(hubs = hub_rows))
+  })
+
+  # Vehicles: one dot per running trip at the last stop it passed in this frame
+  observe(priority = -1, {
+    req(input$map_zoom)
+    v <- vehicles[[input$night]]
+    v <- v[v$frame == frame(), ]
+    session$sendCustomMessage("vehicles", list(lat = v$lat, lng = v$lng, color = v$color))
   })
 
   #---------------- Counts ----------------
@@ -247,6 +358,34 @@ server <- function(input, output, session) {
       "Feasible transfers tonight: <b>", format(nrow(night_transfers()), big.mark = ","), "</b>"
     ))
   })
+
+  #---------------- Cumulative transfers since 18:00 ----------------
+  cumulative <- reactive({
+    cumsum(tabulate(night_transfers()$frame + 1L, nbins = last_frame + 1L))
+  })
+
+  output$cumulative_title <- renderUI({
+    HTML(paste0("Cumulative feasible transfers since 18:00: <b>",
+                format(cumulative()[frame() + 1L], big.mark = ","), "</b>"))
+  })
+
+  output$cumulative <- renderPlot({
+    cum <- cumulative()
+    f   <- frame()
+    x   <- 0:last_frame
+    ymax <- max(cum, 1)
+    par(mar = c(1.8, 3.4, 0.4, 0.6), bg = NA, fg = "#6a6a75", col.axis = "#9a9aa5",
+        cex.axis = 0.75, mgp = c(2, 0.35, 0), tck = -0.03, las = 1)
+    plot(x, cum, type = "n", xaxt = "n", yaxt = "n", xlab = "", ylab = "", bty = "n",
+         ylim = c(0, ymax), xaxs = "i")
+    abline(h = pretty(c(0, ymax), 3), col = "#2a2a33", lwd = 0.8)
+    lines(x, cum, col = "#4a4a55", lwd = 1.5)                 # whole night
+    lines(x[1:(f + 1)], cum[1:(f + 1)], col = "#00E5FF", lwd = 2.2)   # up to the selected time
+    points(f, cum[f + 1], pch = 19, col = "#ffffff", cex = 0.8)
+    axis(1, at = c(0, 36, 72, 108, 143), labels = time_ticks, lwd = 0, lwd.ticks = 1)
+    yt <- pretty(c(0, ymax), 3)
+    axis(2, at = yt, labels = ifelse(yt >= 1000, paste0(yt / 1000, "k"), yt), lwd = 0, lwd.ticks = 1)
+  }, bg = "transparent")
 }
 
 shinyApp(ui, server)
