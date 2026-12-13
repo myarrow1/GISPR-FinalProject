@@ -1,4 +1,4 @@
-// Travel times & transfers tab: the tab switch, the two matrices, and the control
+// Travel times & transfers tab: the tab switch (for all three tabs), the two matrices, and the control
 // panel's cumulative transfers chart.
 //
 // The server sends one message per frame for each matrix, only while its tab shows:
@@ -128,8 +128,12 @@ $(function () {
     $('.tab-btn').removeClass('active');
     $(this).addClass('active');
     document.body.classList.toggle('show-matrix', tab === 'matrix');
+    document.body.classList.toggle('show-connect', tab === 'connect');
+    document.body.classList.toggle('show-conclude', tab === 'conclude');
     if (tab === 'map') $(window).trigger('resize');   // let Leaflet re-check its size
     Shiny.setInputValue('active_tab', tab);          // the server updates only the tab shown
+    // Shiny only renders outputs it sees: tell it the conclusions tab is now visible
+    if (tab === 'conclude') $('#conclude-tab').trigger('shown');
   });
 
   //---------------- Cumulative chart ----------------

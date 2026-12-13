@@ -40,7 +40,7 @@ function initTransfers(map, el, data) {
   }
   function setZoomClasses() {
     var c = map.getContainer();
-    c.classList.toggle('tx-detail', map.getZoom() >= 14);   // street level: all labels
+    c.classList.toggle('tx-detail', map.getZoom() >= 16);   // close in: all labels
     c.classList.toggle('tx-far', map.getZoom() <= 12);
     resizeDots();
   }

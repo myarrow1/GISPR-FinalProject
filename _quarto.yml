@@ -1,0 +1,6 @@
+project:
+  type: default
+  output-dir: docs          # GitHub Pages serves the site from docs/ on the main branch
+  render:
+    - index.qmd             # only the notebook; the R scripts are not rendered
+  post-render: notebook/clean_docs.R   # docs/ keeps only index.html (images are embedded in it)

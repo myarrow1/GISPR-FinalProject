@@ -11,9 +11,9 @@
 # (setting_id - 1) is set when that transfer is the earliest feasible one under
 # that setting. The app filters with bitwAnd(setting_mask, 2^(setting_id - 1)) > 0.
 #
-# Arrivals come from the night (18:00-06:00). Departures may run past 06:00, by up to
-# the longest transfer gap, so an arrival just before 06:00 still finds its connection;
-# they are taken from tt_stop_events (stop events to 08:00).
+# Arrivals come from the night, 18:00 to 06:45: the map uses those before 06:00 and the
+# connectivity index (step 10) needs the 45 minutes after. Departures may run up to the
+# longest transfer gap later; they are taken from tt_stop_events (stop events to 08:00).
 #
 # Inputs:  outputs/merged_gtfs.rds, night_trips.rds, tt_stop_events.rds,
 #          stop_pairs.rds, corridor_drops.rds
@@ -34,7 +34,8 @@ corridor_drops    <- readRDS(here("outputs", "corridor_drops.rds"))
 
 min_gap_s  <- min(buffer_options_min) * 60   # no setting allows a gap under 1 minute
 frame_s    <- 5 * 60                         # map frames are 5 minutes
-night_length_s <- 12 * 3600                 # arrivals until 06:00
+night_length_s <- 12 * 3600                 # the map shows arrivals until 06:00
+arrivals_until_s <- night_length_s + reach_budget_min * 60   # kept until 06:45 for step 10
 
 stopifnot(nrow(transfer_settings) <= 31)     # the bitmask is a 32-bit integer
 
@@ -43,7 +44,7 @@ stopifnot(nrow(transfer_settings) <= 31)     # the bitmask is a 32-bit integer
 #-----------------------------------------------------------
 # Stop events up to 06:00 + the longest transfer gap. Runs starting after 06:00 are
 # not in night_trips, so trip ends and shapes come from the full timetable.
-ev <- as.data.table(tt_stop_events)[arr_s < night_length_s + max_transfer_gap_s]
+ev <- as.data.table(tt_stop_events)[arr_s < arrivals_until_s + max_transfer_gap_s]
 
 # First and last stop of each trip, from the full trip (not the night window)
 trip_ends <- as.data.table(merged_gtfs$stop_times)[
@@ -62,7 +63,7 @@ ev[trip_shapes, on = "trip_id", shape_id := i.shape_id]
 # A transfer fires in the frame of its arrival, so arrivals must fall inside the night
 # (a stop event can arrive just before 18:00 and depart after it).
 arrivals <- ev[stop_sequence != first_seq & (is.na(drop_off_type) | drop_off_type != 1L) &
-                 arr_s >= 0 & arr_s < night_length_s,
+                 arr_s >= 0 & arr_s < arrivals_until_s,
                .(night, from_run = run_id, from_route = route_id, from_dir = direction_id,
                  from_shape = shape_id, from_stop = stop_id, arr_s)]
 

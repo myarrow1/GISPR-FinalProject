@@ -33,6 +33,8 @@ hubs              <- readRDS(file.path(data_dir, "hubs.rds"))               # wh
 vehicles          <- readRDS(file.path(data_dir, "vehicles.rds"))           # list, one table per night
 travel_times      <- readRDS(file.path(data_dir, "travel_times.rds"))       # list, one table per night
 tt_areas          <- readRDS(file.path(data_dir, "tt_areas.rds"))           # matrix row and column order
+reach             <- readRDS(file.path(data_dir, "reach.rds"))              # connectivity index (step 10)
+conclusions       <- readRDS(file.path(data_dir, "conclusions.rds"))        # conclusions tab
 
 # Shape -> route lookup, sent to the browser once so it can highlight a route's lines
 shape_routes <- sf::st_drop_geometry(shapes)[, c("shape_id", "route_id")]
@@ -122,6 +124,168 @@ matrix_tab <- div(
 )
 
 # Last-modified time of a file in www/, used to version its URL
+#-----------------------------------------------------------
+# Connectivity by hour tab
+#-----------------------------------------------------------
+# Twelve small maps, one per hour, drawn by www/connect.js
+connect_tab <- div(
+  id = "connect-tab", class = "connect-tab",
+  div(class = "matrix-header", htmlOutput("connect_header")),
+  div(class = "matrix-section",
+      h3("Night Reach Index by hour"),
+      p(class = "matrix-note",
+        "From each stop or station: the stop hubs a rider can reach within ", reach$budget_min,
+        " minutes of turning up, waiting included, averaged over arrivals every 5 minutes in the hour. ",
+        "Places reached directly count fully; places reached only with one transfer count half. ",
+        "The index is in stops: direct + half the transfer-only stops. ",
+        "Transfers use the settings in the panel. ",
+        "Lines: vehicles per hour on each route."),
+      div(id = "cx-legend", class = "matrix-legend"),
+      div(id = "cx-grid", class = "cx-grid",
+          lapply(seq_along(reach$hours), function(i) {
+            div(class = "cx-cell", `data-hour` = i - 1,
+                div(class = "cx-label", paste0(reach$hours[i], "–", reach$hours[i %% 12 + 1])),
+                div(id = paste0("cx-map-", i - 1), class = "cx-map"),
+                div(class = "cx-link"))
+          })))
+)
+
+# Route lines for the connectivity maps, one entry per part: shape index (0-based, in
+# the order of reach$shape_id) and its coordinates
+connect_lines <- local({
+  sh <- shapes[match(reach$shape_id, shapes$shape_id), ]
+  cc <- as.data.frame(sf::st_coordinates(sh))
+  part_cols <- grep("^L", names(cc), value = TRUE)
+  parts <- split(cc, interaction(cc[part_cols], drop = TRUE, lex.order = TRUE))
+  unname(lapply(parts, function(p) list(s = p[[part_cols[length(part_cols)]]][1] - 1L,
+                                        lat = round(p$Y, 5), lng = round(p$X, 5))))
+})
+
+#-----------------------------------------------------------
+# Conclusions tab
+#-----------------------------------------------------------
+# Static text and tables from data/conclusions.rds; www/conclusions.js draws the
+# vehicles chart and the six-route matrix from the JSON embedded below. Conclusions 2
+# and 3 follow the control bar: the server renders them (cc_transfers, cc_centres).
+
+# Six-route matrix: pairs within 90 min with the six routes that are either not within
+# 90 min today or more than 10 min faster (the orange cells)
+cc_improved <- function(m) {
+  today <- if_else(m$trips_today > 0, m$min_today, NA_real_)
+  owl   <- if_else(m$trips_owl > 0, m$min_owl, NA_real_)
+  sum(!is.na(owl) & owl <= 90 & (is.na(today) | today > 90 | today - owl > 10))
+}
+
+# Top transfer locations in one hour of the night (0 = 18:00) for a night's transfers
+# already filtered to one setting: transfers there and the routes in most of them
+cc_third_ave <- grepl("^3rd Ave", hubs$hub_name)
+cc_hour_hubs <- function(tr, hour, n = 5) {
+  tr <- tr[tr$frame %/% 12L == hour, ]
+  routes_at <- bind_rows(select(tr, from_hub, route = from_name), select(tr, from_hub, route = to_name)) %>%
+    count(from_hub, route, sort = TRUE) %>%
+    group_by(from_hub) %>% slice_head(n = 4) %>%
+    summarise(routes = paste(route, collapse = ", "), .groups = "drop")
+  top <- tr %>% count(from_hub, name = "transfers", sort = TRUE) %>% slice_head(n = n) %>%
+    left_join(routes_at, by = "from_hub") %>%
+    mutate(hub_name = hubs$hub_name[match(from_hub, hubs$hub_id)])
+  list(top = top, total = nrow(tr), locations = n_distinct(tr$from_hub),
+       third_ave_pct = if (nrow(tr)) round(100 * mean(cc_third_ave[match(tr$from_hub, hubs$hub_id)])) else 0)
+}
+
+cc_hub_table <- function(h, title) {
+  div(class = "cc-col",
+      h4(title, span(class = "cc-sub", "Top five transfer locations")),
+      if (!nrow(h$top)) p(class = "matrix-note", "No feasible transfers in this hour.") else
+      tags$table(class = "cc-table",
+                 tags$tr(tags$th("Transfer location"), tags$th(class = "num", "Transfers"), tags$th("Main routes")),
+                 lapply(seq_len(nrow(h$top)), function(i) tags$tr(
+                   tags$td(h$top$hub_name[i]), tags$td(class = "num", format(h$top$transfers[i], big.mark = ",")),
+                   tags$td(class = "cc-dim", h$top$routes[i])))))
+}
+
+# Best and least connected activity centers in one hour: by trips starting, then
+# destinations reached
+cc_centre_table <- function(cen, title) {
+  cen <- cen %>% arrange(desc(trips), desc(destinations))
+  rows <- function(x) lapply(seq_len(nrow(x)), function(i) tags$tr(
+    tags$td(x$origin_area[i]), tags$td(class = "num", format(x$trips[i], big.mark = ",")),
+    tags$td(class = "num", paste0(x$destinations[i], " of ", x$n_dest[i]))))
+  div(class = "cc-col",
+      h4(title),
+      tags$table(class = "cc-table",
+                 tags$tr(tags$th("Activity center"), tags$th(class = "num", "Trips starting"),
+                         tags$th(class = "num", "Destinations reached")),
+                 tags$tr(tags$td(class = "cc-group", colspan = 3, "Best connected")),
+                 rows(head(cen, 3)),
+                 tags$tr(tags$td(class = "cc-group", colspan = 3, "Least connected")),
+                 rows(cen[rev(seq_len(nrow(cen)))[1:3], ])))
+}
+
+conclusions_tab <- local({
+
+  cc <- conclusions
+  veh <- cc$vehicles      # one table per night; conclusions.js draws the chart of the chosen night
+  s <- cc$owl$summary; rt <- cc$owl$routes
+  # Route ends as landmarks or neighborhoods instead of cross streets; ends not listed
+  # here keep their stop name without the bay number
+  landmarks <- c(
+    "Alki Ave SW & 61st Ave SW"   = "Alki Beach",
+    "38th Ave S & S Myrtle St"    = "Othello Station",
+    "Wall St & 5th Ave"           = "Belltown",
+    "S Jackson St & 5th Ave S"    = "Chinatown-International District",
+    "4th Ave S & S Jackson St"    = "Pioneer Square",
+    "Seneca St & 8th Ave"         = "First Hill",
+    "3rd Ave W & W Cremona St"    = "Seattle Pacific University",
+    "SW Barton St & 26th Ave SW"  = "Westwood Village"
+  )
+  clean <- function(x) {
+    x <- sub(" - Bay \\d+$", "", x)
+    ifelse(x %in% names(landmarks), landmarks[x], x)
+  }
+  json <- jsonlite::toJSON(list(
+    vehicles = veh,
+    matrix = cc$owl$matrix, origins = cc$owl$origins, destinations = cc$owl$destinations
+  ), dataframe = "columns", na = "null", auto_unbox = TRUE, digits = 3)
+
+  div(id = "conclude-tab", class = "conclude-tab",
+      tags$script(id = "cc-data", type = "application/json", HTML(json)),
+      div(class = "matrix-header", div(class = "mh-title", "Conclusions"),
+          div(class = "mh-settings", "Conclusions 1 to 3 follow the night (and 2 and 3 the transfer settings) on the control bar; 4 is the Weekday night with the default transfer setting (3 min buffer, 3 min walk, 2 mph).")),
+
+      div(class = "cc-section",
+          h3(span(class = "cc-num", "1"), "Night service tapers, then nearly disappears from 01:00 to 04:00"),
+          uiOutput("cc_service"),
+          div(id = "cc-vehicles", class = "cc-chart")),
+
+      div(class = "cc-section",
+          h3(span(class = "cc-num", "2"), "Transferability drops off dramatically, and what is left leans on the 3rd Ave spine"),
+          uiOutput("cc_transfers")),
+
+      div(class = "cc-section",
+          h3(span(class = "cc-num", "3"), "At night, where you can get to shrinks more than how fast you get there"),
+          uiOutput("cc_centres")),
+
+      div(class = "cc-section",
+          h3(span(class = "cc-num", "4"), "Which six routes would best fill the 01:00–04:00 gap?"),
+          p(class = "matrix-note",
+            "The 01:00–04:00 gap is when shift workers and people leaving nightlife have the fewest options. ",
+            "If six bus routes ran every 30 minutes in that window, these would best connect the night activity centers ",
+            "to the destinations of the travel-time matrix. Each route was picked in turn as the one that most cut average ",
+            "door-to-door travel time from the activity centers to the destinations between 01:00 and 04:00."),
+          tags$table(class = "cc-table cc-routes",
+                     tags$tr(tags$th("Route"), tags$th("From"), tags$th("To"), tags$th(class = "num", "Trips starting 01:00–04:00 today")),
+                     lapply(seq_len(nrow(rt)), function(i) tags$tr(
+                       tags$td(tags$b(rt$route[i])), tags$td(clean(rt$from[i])), tags$td(clean(rt$to[i])),
+                       tags$td(class = "num", rt$trips_today[i])))),
+          p(class = "matrix-note", style = "margin-top:14px",
+            "Travel-time matrix, trips starting 01:00–04:00 (average of each O-D pair's fastest 10 trips, not counting the wait before the first trip). ",
+            "Blue cells: Connections existing today. Orange cells: After adding service to the 6 routes, these are new connections or trips over 10 min faster. ",
+            paste0("Shade: expected trip time. Area pairs within 90 min: ", s$within90_today, " → ", s$within90_owl, " of ", s$pairs,
+                   "; new or over 10 min faster: ", cc_improved(cc$owl$matrix), ".")),
+          div(id = "cc-legend", class = "matrix-legend"),
+          div(id = "cc-matrix", class = "matrix-wrap")))
+})
+
 asset_version <- function(file) {
   format(file.mtime(file.path("www", file)), "%Y%m%d%H%M%S")
 }
@@ -134,17 +298,24 @@ ui <- bootstrapPage(
     # The version query makes browsers fetch the files again after they change
     tags$link(rel = "stylesheet", href = paste0("styles.css?v=", asset_version("styles.css"))),
     tags$script(src = paste0("transfers.js?v=", asset_version("transfers.js"))),
-    tags$script(src = paste0("matrices.js?v=", asset_version("matrices.js")))
+    tags$script(src = paste0("matrices.js?v=", asset_version("matrices.js"))),
+    tags$script(src = paste0("connect.js?v=", asset_version("connect.js"))),
+    tags$script(src = paste0("conclusions.js?v=", asset_version("conclusions.js")))
   ),
   leafletOutput("map", width = "100%", height = "100%"),
   matrix_tab,
+  connect_tab,
+  conclusions_tab,
   div(class = "tab-switch",
-      tags$button(class = "tab-btn active", `data-tab` = "map", "Map"),
-      tags$button(class = "tab-btn", `data-tab` = "matrix", "Travel times & transfers")),
+      tags$button(class = "tab-btn active", `data-tab` = "map", "Transit Map"),
+      tags$button(class = "tab-btn", `data-tab` = "matrix", "Travel times & transfers"),
+      tags$button(class = "tab-btn", `data-tab` = "connect", "Connectivity by hour"),
+      tags$button(class = "tab-btn", `data-tab` = "conclude", "Conclusions")),
   absolutePanel(
     class = "control-panel", top = 12, right = 12, draggable = TRUE,
     h4("Night transit: Metro + Sound Transit"),
     selectInput("night", "Night", choices = night_choices, selected = "Weekday"),
+    div(class = "time-controls",   # greyed out on the connectivity tab, which has no time
     sliderInput("time", "Time",
                 min = night_t0, max = night_t0 + last_frame * frame_s,
                 value = night_t0, step = frame_s, ticks = FALSE,
@@ -153,7 +324,7 @@ ui <- bootstrapPage(
     div(class = "play-row",
         actionButton("play_slow", "▶ Slow"),
         actionButton("play_fast", "▶▶ Fast"),
-        actionButton("pause", "❚❚ Pause")),
+        actionButton("pause", "❚❚ Pause"))),
     h5("Transfer settings"),
     radioButtons("buffer", "Transfer buffer", inline = TRUE,
                  choices = c("1 min" = 1, "3 min" = 3, "5 min" = 5), selected = 3),
@@ -198,6 +369,7 @@ server <- function(input, output, session) {
   # shows, and catch up when it is shown again.
   map_shown    <- reactive(is.null(input$active_tab) || input$active_tab == "map")
   matrix_shown <- reactive(identical(input$active_tab, "matrix"))
+  connect_shown <- reactive(identical(input$active_tab, "connect"))
 
   # The bit for this setting in each transfer's setting_mask
   setting_bit <- reactive(bitwShiftL(1L, setting()$setting_id - 1L))
@@ -565,6 +737,108 @@ server <- function(input, output, session) {
       mode = mode
     ))
   })
+  #================ Connectivity by hour tab ================
+  output$connect_header <- renderUI({
+    s <- setting()
+    night_dates <- sub("^[^(]*", "", names(night_choices)[night_choices == input$night])
+    HTML(paste0(
+      "<div class='mh-title'>", input$night, " night ", night_dates, "</div>",
+      "<div class='mh-settings'>Transfer settings: ", s$buffer_min, " min buffer &middot; ",
+      s$walk_min, " min walk &middot; ", s$speed_mph, " mph (up to ", round(s$max_dist_m), " m)</div>"
+    ))
+  })
+  outputOptions(output, "connect_header", suspendWhenHidden = FALSE)
+
+  # Stops and route lines go to the browser once, when the tab is first shown
+  cx_static_sent <- reactiveVal(FALSE)
+  observe({
+    req(connect_shown(), !isolate(cx_static_sent()))
+    session$sendCustomMessage("cx_static", list(
+      hours = reach$hours,
+      lat = round(reach$hubs$lat, 5), lng = round(reach$hubs$lng, 5), name = reach$hubs$hub_name,
+      lines = connect_lines,
+      tiles = paste0(esri_canvas, "World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"),
+      max_native_zoom = max_tile_zoom
+    ))
+    cx_static_sent(TRUE)
+  })
+
+  # The index for this night and setting: hubs x hours, in tenths, hour by hour
+  observe({
+    req(connect_shown(), cx_static_sent())
+    r <- reach$nights[[input$night]]
+    s <- setting()$setting_id
+    transfer <- r$transfer[, , s]
+    index <- r$direct + reach$transfer_weight * transfer
+    freq <- reach$shape_freq[[input$night]]
+    session$sendCustomMessage("cx_data", list(
+      index = as.vector(round(index)), direct = as.vector(r$direct), transfer = as.vector(transfer),
+      max_index = max(index, 1), weight = reach$transfer_weight,
+      freq = as.vector(freq), max_freq = max(freq, 1),
+      link_last = reach$link_last[[input$night]]
+    ))
+  })
+
+  # Conclusions 2 and 3: the night and transfer setting on the control bar
+  conclude_shown <- reactive(identical(input$active_tab, "conclude"))
+  setting_label <- reactive({
+    s <- setting()
+    paste0(" (Parameters: ", input$night, " night, ", s$buffer_min, " min buffer, ", s$walk_min, " min walk at ",
+           s$speed_mph, " mph)")
+  })
+
+  # Conclusion 1: vehicles in service on the chosen night. Link "stops" in the first half
+  # hour after 22:00 with fewer than 5 trains in service on average.
+  output$cc_service <- renderUI({
+    req(conclude_shown())
+    v <- conclusions$vehicles[[input$night]]
+    at <- function(col, hh) round(v[[col]][v$half_hour == hh])
+    hh_stop <- v$half_hour[v$half_hour >= 8 & v$Link < 5][1]
+    stop_clock <- sprintf("%d:%02d am", ((18 + hh_stop %/% 2) %% 24 + 11) %% 12 + 1, 30 * (hh_stop %% 2))
+    p(class = "matrix-note", paste0(
+      "About ", at("Bus & streetcar", 0), " buses and streetcars and ", at("Link", 0),
+      " Link trains are in service at 18:00. By 03:00 there are about ", at("Bus & streetcar", 18), " buses and ",
+      if (at("Link", 18) == 0) "no trains" else paste(at("Link", 18), "trains"),
+      ". Link light rail service stops at about ", stop_clock, " (Parameters: ", input$night, " night)."))
+  })
+
+  output$cc_transfers <- renderUI({
+    req(conclude_shown())
+    tr <- transfers[[input$night]]
+    tr <- tr[bitwAnd(tr$setting_mask, setting_bit()) > 0L, ]
+    h18 <- cc_hour_hubs(tr, 0L); h03 <- cc_hour_hubs(tr, 9L)
+    tagList(
+      p(class = "matrix-note", HTML(paste0(
+        "Feasible transfers fall from <b>", format(h18$total, big.mark = ","),
+        "</b> in the 18:00 hour to <b>", format(h03$total, big.mark = ","), "</b> in the 03:00 hour, and from ",
+        format(h18$locations, big.mark = ","), " transfer locations to ", h03$locations,
+        ". The 3rd Ave transit spine handles ", h18$third_ave_pct, "% of transfers at 18:00 and ",
+        h03$third_ave_pct, "% at 03:00",
+        if (h03$third_ave_pct > h18$third_ave_pct) ": with Link closed, it becomes the main place to change buses" else "",
+        setting_label(), "."))),
+      div(class = "cc-cols", cc_hub_table(h18, "18:00–19:00"), cc_hub_table(h03, "03:00–04:00")))
+  })
+
+  output$cc_centres <- renderUI({
+    req(conclude_shown())
+    sid <- setting()$setting_id
+    cen <- conclusions$centres %>% filter(night == input$night, setting_id == sid)
+    tt  <- conclusions$tt %>% filter(night == input$night, setting_id == sid)
+    tagList(
+      p(class = "matrix-note", HTML(paste0(
+        "The median trip time<sup>*</sup> in the travel-time matrix goes from ",
+        tt$median_min[tt$hour == "18:00"], " min in the 18:00 hour to ", tt$median_min[tt$hour == "03:00"],
+        " min in the 03:00 hour, but the share of area pairs with no trip starting in a 5-minute window goes from ",
+        tt$no_trip_pct[tt$hour == "18:00"], "% to ", tt$no_trip_pct[tt$hour == "03:00"],
+        "%. Night activity centers are ranked below by trips starting in each hour", setting_label(), "."))),
+      div(class = "cc-cols", cc_centre_table(filter(cen, hour == "18:00"), "18:00–19:00"),
+          cc_centre_table(filter(cen, hour == "03:00"), "03:00–04:00")),
+      p(class = "matrix-note cc-footnote",
+        HTML("<sup>*</sup> Trip times do not include the wait for the first bus: they run from when the rider sets off.")))
+  })
+
+  # The connectivity and conclusions tabs have no time: stop playing when one is shown
+  observeEvent(input$active_tab, if (input$active_tab %in% c("connect", "conclude")) play_ms(0))
 }
 
 shinyApp(ui, server)

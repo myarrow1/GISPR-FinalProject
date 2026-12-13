@@ -42,3 +42,8 @@ corridor_min_stops <- 2   # 2: e.g. the 65 and 72 share only two stops on NE 145
 # Limits used when precomputing
 max_transfer_dist_m <- max(transfer_settings$max_dist_m)   # about 402 m (5 min at 3 mph)
 max_transfer_gap_s  <- (max(buffer_options_min) + max(walk_options_min) + link_extra_min) * 60   # 12 min
+
+# Connectivity index (step 10): places reachable within reach_budget_min of arriving at
+# a stop, waiting included. Step 05 keeps transfers arriving up to 06:00 + this budget
+# so the 05:00 hour is complete.
+reach_budget_min <- 45

@@ -10,8 +10,25 @@ inputs/*
 outputs/*
 !outputs/.gitkeep
 
-# Generated app data (rebuilt by scripts/07_app_data.R)
-app/data/
+# app/data/ IS committed (about 26 MB), so the dashboard on GitHub is complete and
+# can be deployed or run as is. Rebuild it with scripts/07_app_data.R.
+
+# Quarto's working files (the rendered notebook in docs/ is committed)
+.quarto/
+/index_files/
+/index.html
+
+# Deployment records written by rsconnect (machine-specific)
+rsconnect/
+app/rsconnect/
+
+# Not part of the project on GitHub
+*.pptx
+~$*
+ftn_gap_maps.R
 
 # Local launch config for the Claude browser preview (machine-specific R path)
 .claude/launch.json
+
+/.quarto/
+**/*.quarto_ipynb

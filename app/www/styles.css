@@ -89,7 +89,7 @@ html, body { width: 100%; height: 100%; margin: 0; background: #0b0b0e; }
 .tx-label .r1 { color: #00E5FF; }
 .tx-label .r2 { color: #FF4FD8; }
 
-/* Which labels show: zoomed out only the busiest hub; at street level every hub.
+/* Which labels show: zoomed out only the busiest hub; from zoom 16 every hub.
    The legend toggle (tx-nolabels) hides them all; hovering always shows one. */
 .tx-top .tx-label { display: block; }
 .tx-detail .tx-label { display: block; }
@@ -179,3 +179,65 @@ table.mx-compact th.mx-row { padding-right: 6px; }
 .cum-chart .cum-night { fill: none; stroke: #4a4a55; stroke-width: 1.5; }
 .cum-chart .cum-done  { fill: none; stroke: #00E5FF; stroke-width: 2.2; }
 .cum-chart .cum-dot   { fill: #ffffff; }
+
+/* ---------- Connectivity by hour tab ---------- */
+.connect-tab {
+  display: none; position: absolute; top: 0; bottom: 0; left: 0; right: 0; z-index: 1000;
+  background: #0b0b0e; color: #e6e6e6; overflow: auto;
+  padding: 60px 360px 30px 24px; font-family: system-ui, sans-serif;
+}
+.show-connect .connect-tab { display: block; }
+.show-connect #map .leaflet-control-zoom { visibility: hidden; }
+
+.cx-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 6px; }
+.cx-cell { position: relative; border: 1px solid #2a2a33; border-radius: 6px; overflow: hidden; }
+.cx-label {
+  position: absolute; top: 6px; right: 8px; z-index: 900; pointer-events: none;
+  font-size: 13px; font-weight: 600; color: #ffffff; text-shadow: 0 0 4px #000, 0 0 2px #000;
+}
+.cx-map { height: calc((100vh - 310px) / 3); min-height: 170px; background: #111114; }
+.cx-map .leaflet-control-attribution { font-size: 9px; }
+.cx-line-key { display: inline-flex; align-items: center; gap: 4px; margin-left: 18px; }
+.cx-line-key span { display: inline-block; width: 22px; background: #b8c4ff; border-radius: 2px; }
+.leaflet-tooltip.cx-tip { background: rgba(20, 20, 26, 0.96); color: #e6e6e6; border: 1px solid #3a3a45; font-size: 12px; }
+.leaflet-tooltip.cx-tip::before { display: none; }
+/* The connectivity tab covers the whole night: grey out the time slider and play buttons */
+.show-connect .time-controls { opacity: 0.3; pointer-events: none; filter: grayscale(1); }
+/* Last Link trains, in the corner of the hour they leave in */
+.cx-link {
+  display: none; position: absolute; left: 6px; bottom: 6px; z-index: 900; pointer-events: none;
+  background: rgba(11, 11, 14, 0.82); border-radius: 4px; padding: 4px 7px;
+  font-size: 11px; line-height: 1.45; color: #e6e6e6; max-width: calc(100% - 12px);
+}
+.cx-link .cx-sw { display: inline-block; width: 10px; height: 3px; border-radius: 1px; margin-right: 5px; vertical-align: middle; }
+.cx-link .cx-dim { color: #9a9aa5; }
+
+/* ---------- Conclusions tab ---------- */
+.conclude-tab {
+  display: none; position: absolute; top: 0; bottom: 0; left: 0; right: 0; z-index: 1000;
+  background: #0b0b0e; color: #e6e6e6; overflow: auto;
+  padding: 60px 360px 40px 24px; font-family: system-ui, sans-serif;
+}
+.show-conclude .conclude-tab { display: block; }
+.show-conclude #map .leaflet-control-zoom { visibility: hidden; }
+.show-conclude .time-controls { opacity: 0.3; pointer-events: none; filter: grayscale(1); }
+.cc-section { margin-top: 28px; max-width: 1000px; }
+.cc-section h3 { font-size: 16px; font-weight: 600; color: #ffffff; margin: 0 0 6px; display: flex; gap: 10px; align-items: baseline; }
+.cc-num { flex: none; display: inline-block; width: 22px; height: 22px; line-height: 22px; text-align: center;
+          border-radius: 50%; background: #FDB71A; color: #111; font-size: 12px; font-weight: 700; }
+.cc-cols { display: flex; gap: 28px; flex-wrap: wrap; }
+.cc-col { flex: 1 1 380px; min-width: 0; }
+.cc-col h4 { font-size: 13px; font-weight: 600; color: #e6e6e6; margin: 4px 0 6px; }
+.cc-sub { color: #9a9aa5; font-weight: 400; margin-left: 8px; }
+table.cc-table { border-collapse: collapse; font-size: 12px; width: 100%; }
+table.cc-table th { text-align: left; font-weight: 500; color: #9a9aa5; border-bottom: 1px solid #2a2a33; padding: 4px 8px 4px 0; }
+table.cc-table td { border-bottom: 1px solid #1d1d24; padding: 4px 8px 4px 0; vertical-align: top; }
+table.cc-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+table.cc-table .cc-dim { color: #9a9aa5; }
+table.cc-table td.cc-group { color: #FDB71A; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em;
+                             padding-top: 10px; border-bottom-color: #2a2a33; }
+table.cc-routes { max-width: 760px; }
+.cc-chart { margin-top: 6px; }
+.cc-chart svg text { font-size: 11px; fill: #9a9aa5; }
+table.mx td.cc-cell { width: 44px; height: 24px; border-radius: 3px; }
+.cc-footnote { margin-top: 8px; font-size: 11px; }
