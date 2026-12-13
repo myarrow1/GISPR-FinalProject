@@ -6,9 +6,11 @@
 # earlier step changes.
 #
 # Inputs:  outputs/route_shapes_sf.rds, shape_activity.rds, route_activity.rds,
-#          night_stops_sf.rds, night_stop_events.rds, night_trips.rds, transfers.rds
+#          night_stops_sf.rds, night_stop_events.rds, night_trips.rds, transfers.rds,
+#          od_points.rds, travel_times.rds
 # Outputs: app/data/shapes.rds, shape_activity.rds, route_activity.rds, stops.rds,
-#          stop_routes.rds, transfers.rds, transfer_settings.rds, hubs.rds, vehicles.rds
+#          stop_routes.rds, transfers.rds, transfer_settings.rds, hubs.rds, vehicles.rds,
+#          travel_times.rds, tt_areas.rds
 #===========================================================
 library(tidyverse)
 library(sf)
@@ -16,6 +18,7 @@ library(here)
 i_am("scripts/07_app_data.R")
 
 source(here("R", "transfer_settings.R"))
+source(here("R", "stop_hubs.R"))
 
 app_data <- here("app", "data")
 dir.create(app_data, recursive = TRUE, showWarnings = FALSE)
@@ -27,6 +30,8 @@ night_stops_sf    <- readRDS(here("outputs", "night_stops_sf.rds"))
 night_stop_events <- readRDS(here("outputs", "night_stop_events.rds"))
 night_trips       <- readRDS(here("outputs", "night_trips.rds"))
 transfers         <- readRDS(here("outputs", "transfers.rds"))
+od_points         <- readRDS(here("outputs", "od_points.rds"))
+travel_times      <- readRDS(here("outputs", "travel_times.rds"))
 
 #-----------------------------------------------------------
 # Route lines with display colours for a dark base map
@@ -62,36 +67,10 @@ stop_routes <- night_stop_events %>%
 #-----------------------------------------------------------
 # Transfer hubs: where transfer symbols are drawn
 #-----------------------------------------------------------
-# Stops close together (e.g. on opposite corners of an intersection) share one symbol.
-# Bus and streetcar stops within hub_radius_m of each other, directly or through a
-# chain of such stops, form a hub. Each Link station is its own hub.
+# Stops close together (e.g. on opposite corners of an intersection) share one symbol:
+# see R/stop_hubs.R for how hubs are formed.
 hub_radius_m <- 50
-
-street <- night_stops_sf %>% filter(mode != "link")
-nb <- st_is_within_distance(street, street, dist = hub_radius_m)
-
-# Connected groups of stops (breadth-first search over the neighbour lists)
-comp <- rep(NA_integer_, nrow(street))
-n_comp <- 0L
-for (i in seq_len(nrow(street))) {
-  if (!is.na(comp[i])) next
-  n_comp <- n_comp + 1L
-  comp[i] <- n_comp
-  queue <- i
-  while (length(queue) > 0) {
-    nbrs <- nb[[queue[1]]]
-    queue <- queue[-1]
-    nbrs <- nbrs[is.na(comp[nbrs])]
-    comp[nbrs] <- n_comp
-    queue <- c(queue, nbrs)
-  }
-}
-
-stop_hub <- bind_rows(
-  tibble(stop_id = street$stop_id, hub_id = paste0("H", comp)),
-  night_stops_sf %>% st_drop_geometry() %>% filter(mode == "link") %>%
-    transmute(stop_id, hub_id = paste0("S", station_id))
-)
+stop_hub <- build_stop_hubs(night_stops_sf, hub_radius_m)
 
 # Hub position (mean of its stops) and name (its busiest transfer stop, or the station)
 stop_xy <- night_stops_sf %>%
@@ -170,6 +149,20 @@ message("Vehicle positions: ", nrow(vehicles), " (runs with no stop left yet: ",
 vehicles <- split(select(vehicles, -night), vehicles$night)
 
 #-----------------------------------------------------------
+# Travel times (step 9): the matrix cells, split by night
+#-----------------------------------------------------------
+# Row and column order of the matrix: the areas in the order step 8 lists them
+tt_areas <- list(
+  origins      = unique(od_points$area[od_points$origin]),
+  destinations = unique(od_points$area[od_points$destination])
+)
+travel_times_app <- travel_times %>%
+  mutate(night = as.character(night)) %>%
+  select(night, window, origin_area, dest_area, trips_starting, trips_used, mean_trip_min,
+         median_trip_min, share_with_transfer)
+travel_times_app <- split(select(travel_times_app, -night), travel_times_app$night)
+
+#-----------------------------------------------------------
 # Save
 #-----------------------------------------------------------
 saveRDS(shapes,         file.path(app_data, "shapes.rds"))
@@ -181,6 +174,8 @@ saveRDS(transfers_app,  file.path(app_data, "transfers.rds"))
 saveRDS(settings_app,   file.path(app_data, "transfer_settings.rds"))
 saveRDS(hubs,           file.path(app_data, "hubs.rds"))
 saveRDS(vehicles,       file.path(app_data, "vehicles.rds"))
+saveRDS(travel_times_app, file.path(app_data, "travel_times.rds"))
+saveRDS(tt_areas,       file.path(app_data, "tt_areas.rds"))
 
 files <- list.files(app_data, full.names = TRUE)
 print(tibble(file = basename(files), MB = round(file.size(files) / 1e6, 2)))

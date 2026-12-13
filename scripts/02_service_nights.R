@@ -5,6 +5,7 @@
 # Input:  outputs/merged_gtfs.rds          (from 01_prepare_feeds.R)
 # Output: outputs/night_trips.rds          one row per trip run that is in service during a night
 #         outputs/night_stop_events.rds    one row per stop arrival/departure inside a night window
+#         outputs/tt_stop_events.rds       the same, extended to 08:00, for travel times (step 9)
 #
 # Night clock: every time is stored as seconds since 18:00 on the evening date,
 # so 0 = 18:00, 21600 = 00:00 (midnight), 43200 = 06:00 the next morning.
@@ -30,6 +31,8 @@ nights <- tibble(
 
 night_start_s  <- 18 * 3600   # 18:00 on the evening date
 night_length_s <- 12 * 3600   # until 06:00 the next morning
+tt_length_s    <- 14 * 3600   # travel times (step 9) also use trips until 08:00, so late
+                               # departures have connections to finish their journeys
 
 # A weekday during the school winter break. KCM services that run on the Weekday
 # evening date but not on this date are treated as school-day-only trips and dropped.
@@ -168,10 +171,11 @@ build_night <- function(night_name, evening_date, morning_date) {
            dep_s = as.integer(dep + offset_s))
 
   # Trip span on the night clock; keep runs that overlap the window
-  run_spans <- events %>%
+  all_spans <- events %>%
     group_by(run_id) %>%
-    summarise(start_s = min(dep_s), end_s = max(arr_s), .groups = "drop") %>%
-    filter(end_s >= 0, start_s < night_length_s)
+    summarise(start_s = min(dep_s), end_s = max(arr_s), .groups = "drop")
+  run_spans <- all_spans %>% filter(end_s >= 0, start_s < night_length_s)
+  tt_spans  <- all_spans %>% filter(end_s >= 0, start_s < tt_length_s)
 
   night_trips <- runs %>%
     inner_join(run_spans, by = "run_id") %>%
@@ -185,7 +189,14 @@ build_night <- function(night_name, evening_date, morning_date) {
     select(night, run_id, trip_id, route_id, direction_id, stop_id, stop_sequence,
            arr_s, dep_s, pickup_type, drop_off_type)
 
-  list(trips = night_trips, events = night_events)
+  # The same, extended to 08:00, for travel times
+  tt_events <- events %>%
+    filter(run_id %in% tt_spans$run_id,
+           dep_s >= 0, arr_s < tt_length_s) %>%
+    select(night, run_id, trip_id, route_id, direction_id, stop_id, stop_sequence,
+           arr_s, dep_s, pickup_type, drop_off_type)
+
+  list(trips = night_trips, events = night_events, tt_events = tt_events)
 }
 
 night_data <- pmap(nights, function(night, evening_date, morning_date) {
@@ -195,10 +206,12 @@ night_data <- pmap(nights, function(night, evening_date, morning_date) {
 
 night_trips       <- map_dfr(night_data, "trips")
 night_stop_events <- map_dfr(night_data, "events")
+tt_stop_events    <- map_dfr(night_data, "tt_events")
 
 night_levels <- nights$night
 night_trips$night       <- factor(night_trips$night, levels = night_levels)
 night_stop_events$night <- factor(night_stop_events$night, levels = night_levels)
+tt_stop_events$night    <- factor(tt_stop_events$night, levels = night_levels)
 
 #-----------------------------------------------------------
 # 4. Checks
@@ -244,4 +257,5 @@ print(trips_by_hour, n = Inf)
 #-----------------------------------------------------------
 saveRDS(night_trips,       here("outputs", "night_trips.rds"))
 saveRDS(night_stop_events, here("outputs", "night_stop_events.rds"))
-message("Saved outputs/night_trips.rds and outputs/night_stop_events.rds")
+saveRDS(tt_stop_events,    here("outputs", "tt_stop_events.rds"))
+message("Saved outputs/night_trips.rds, outputs/night_stop_events.rds and outputs/tt_stop_events.rds")

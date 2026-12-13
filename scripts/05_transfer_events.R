@@ -11,7 +11,11 @@
 # (setting_id - 1) is set when that transfer is the earliest feasible one under
 # that setting. The app filters with bitwAnd(setting_mask, 2^(setting_id - 1)) > 0.
 #
-# Inputs:  outputs/merged_gtfs.rds, night_trips.rds, night_stop_events.rds,
+# Arrivals come from the night (18:00-06:00). Departures may run past 06:00, by up to
+# the longest transfer gap, so an arrival just before 06:00 still finds its connection;
+# they are taken from tt_stop_events (stop events to 08:00).
+#
+# Inputs:  outputs/merged_gtfs.rds, night_trips.rds, tt_stop_events.rds,
 #          stop_pairs.rds, corridor_drops.rds
 # Output:  outputs/transfers.rds
 #===========================================================
@@ -24,37 +28,41 @@ source(here("R", "transfer_settings.R"))
 
 merged_gtfs       <- readRDS(here("outputs", "merged_gtfs.rds"))
 night_trips       <- readRDS(here("outputs", "night_trips.rds"))
-night_stop_events <- readRDS(here("outputs", "night_stop_events.rds"))
+tt_stop_events    <- readRDS(here("outputs", "tt_stop_events.rds"))
 stop_pairs        <- readRDS(here("outputs", "stop_pairs.rds"))
 corridor_drops    <- readRDS(here("outputs", "corridor_drops.rds"))
 
 min_gap_s  <- min(buffer_options_min) * 60   # no setting allows a gap under 1 minute
 frame_s    <- 5 * 60                         # map frames are 5 minutes
+night_length_s <- 12 * 3600                 # arrivals until 06:00
 
 stopifnot(nrow(transfer_settings) <= 31)     # the bitmask is a 32-bit integer
 
 #-----------------------------------------------------------
 # 1. Arrivals and departures that a transfer can use
 #-----------------------------------------------------------
+# Stop events up to 06:00 + the longest transfer gap. Runs starting after 06:00 are
+# not in night_trips, so trip ends and shapes come from the full timetable.
+ev <- as.data.table(tt_stop_events)[arr_s < night_length_s + max_transfer_gap_s]
+
 # First and last stop of each trip, from the full trip (not the night window)
 trip_ends <- as.data.table(merged_gtfs$stop_times)[
-  trip_id %in% unique(night_trips$trip_id),
+  trip_id %in% unique(ev$trip_id),
   .(first_seq = min(stop_sequence), last_seq = max(stop_sequence)),
   by = trip_id]
 
-ev <- as.data.table(night_stop_events)
 ev[, night := as.character(night)]
 ev[trip_ends, on = "trip_id", `:=`(first_seq = i.first_seq, last_seq = i.last_seq)]
 
-run_shapes <- as.data.table(night_trips)[, .(night = as.character(night), run_id, shape_id)]
-ev[run_shapes, on = .(night, run_id), shape_id := i.shape_id]
+trip_shapes <- as.data.table(merged_gtfs$trips)[, .(trip_id, shape_id)]
+ev[trip_shapes, on = "trip_id", shape_id := i.shape_id]
 
 # Nobody arrives on a trip at its first stop, and nothing departs from its last stop.
 # drop_off_type / pickup_type 1 means riders cannot get off / on there.
 # A transfer fires in the frame of its arrival, so arrivals must fall inside the night
 # (a stop event can arrive just before 18:00 and depart after it).
 arrivals <- ev[stop_sequence != first_seq & (is.na(drop_off_type) | drop_off_type != 1L) &
-                 arr_s >= 0,
+                 arr_s >= 0 & arr_s < night_length_s,
                .(night, from_run = run_id, from_route = route_id, from_dir = direction_id,
                  from_shape = shape_id, from_stop = stop_id, arr_s)]
 
@@ -137,7 +145,11 @@ transfers <- rbindlist(lapply(night_names, function(n) {
 #-----------------------------------------------------------
 # 4. Labels and frames for the app
 #-----------------------------------------------------------
+# Names as in night_trips; routes that only run after 06:00 take the timetable's name
 route_names <- as.data.table(night_trips)[, .(route_id, route_short_name)] |> unique()
+route_names <- rbind(route_names,
+                     as.data.table(merged_gtfs$routes)[!route_id %in% route_names$route_id,
+                                                       .(route_id, route_short_name)])
 transfers[route_names, on = .(from_route = route_id), from_name := i.route_short_name]
 transfers[route_names, on = .(to_route   = route_id), to_name   := i.route_short_name]
 

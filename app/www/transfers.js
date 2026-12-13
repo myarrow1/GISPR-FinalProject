@@ -2,7 +2,9 @@
 // Called from app.R through htmlwidgets::onRender(map, "function(el, x, data) { initTransfers(this, el, data); }", data).
 //
 // The server sends one 'transfer_hubs' message per frame:
-//   hubs: array of {lat, lng, size, title, flash, top, from_names, to_names, more, r1, r2, n1, n2, others}
+//   hubs: columns {lat: [...], lng: [...], size, title, flash, top, from_names, to_names,
+//         more, r1, r2, n1, n2, others}, one entry per hub (columns are much quicker for
+//         the server to send than one object per hub)
 //     from_names / to_names: up to three route-pair names joined with "|"
 //     r1, r2: route IDs of the first pair (n1, n2 their names); others: other route IDs, joined with ","
 // and one 'vehicles' message per frame: {lat, lng, color} arrays, one entry per running trip.
@@ -112,9 +114,22 @@ function initTransfers(map, el, data) {
     return parts.join(' · ') + (h.more > 0 ? '&nbsp; +' + h.more : '');
   }
 
+  // One object per hub from the columns the server sends
+  function hubRows(cols) {
+    if (!cols || cols.lat == null) return [];
+    var keys = Object.keys(cols), arrays = {}, rows = [];
+    keys.forEach(function (k) { arrays[k] = [].concat(cols[k]); });   // one hub arrives as scalars
+    for (var i = 0; i < arrays.lat.length; i++) {
+      var h = {};
+      keys.forEach(function (k) { h[k] = arrays[k][i]; });
+      rows.push(h);
+    }
+    return rows;
+  }
+
   Shiny.addCustomMessageHandler('transfer_hubs', function (msg) {
     hubLayer.clearLayers();
-    (msg.hubs || []).forEach(function (h) {
+    hubRows(msg.hubs).forEach(function (h) {
       var cls = 'tx' + (h.flash ? ' tx-flash' : '') + (h.top ? ' tx-top' : '');
       var html =
         '<div class="' + cls + '" title="' + esc(h.title) + '"' +

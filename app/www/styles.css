@@ -106,3 +106,76 @@ html, body { width: 100%; height: 100%; margin: 0; background: #0b0b0e; }
   30%  { opacity: 1; }
   100% { opacity: 1; }
 }
+
+/* ---------- Tab switch (top left, beside the zoom buttons) ---------- */
+.tab-switch {
+  position: absolute; top: 12px; left: 56px; z-index: 1001; display: flex; gap: 4px;
+  background: rgba(20, 20, 26, 0.9); padding: 4px; border-radius: 8px;
+  font-family: system-ui, sans-serif;
+}
+.tab-btn {
+  border: 0; border-radius: 5px; padding: 5px 12px; font-size: 13px;
+  background: transparent; color: #c8c8d0; cursor: pointer;
+}
+.tab-btn:hover { background: #2a2a33; color: #ffffff; }
+.tab-btn.active { background: #FDB71A; color: #111; font-weight: 600; }
+
+/* ---------- Travel times & transfers tab ---------- */
+/* Covers the map, leaving room on the right for the control panel */
+.matrix-tab {
+  display: none; position: absolute; top: 0; bottom: 0; left: 0; right: 0; z-index: 1000;
+  background: #0b0b0e; color: #e6e6e6; overflow: auto;
+  padding: 60px 360px 40px 24px; font-family: system-ui, sans-serif;
+}
+.show-matrix .matrix-tab { display: block; }
+.show-matrix .leaflet-control-zoom { visibility: hidden; }
+.control-panel { z-index: 1002; }
+
+.matrix-header .mh-title { font-size: 18px; font-weight: 600; color: #ffffff; }
+.matrix-header .mh-settings { color: #9a9aa5; font-size: 13px; margin-top: 2px; }
+.matrix-section { margin-top: 26px; }
+.matrix-section h3 { font-size: 15px; font-weight: 600; margin: 0 0 4px; color: #ffffff; }
+.matrix-note { color: #9a9aa5; font-size: 12px; max-width: 900px; margin: 0 0 8px; line-height: 1.45; }
+.matrix-section .radio-inline { color: #e6e6e6; font-size: 13px; margin-right: 8px; }
+.matrix-section .form-group { margin-bottom: 4px; }
+
+.matrix-legend { display: flex; align-items: center; gap: 8px; margin: 4px 0 10px; font-size: 12px; color: #c8c8d0; }
+.matrix-legend .lg-bar { display: inline-block; width: 180px; height: 10px; border-radius: 2px; }
+.matrix-legend .lg-swatch { display: inline-block; width: 14px; height: 10px; border-radius: 2px; margin-left: 14px; }
+.matrix-legend .lg-note { color: #7a7a85; }
+
+.matrix-wrap { overflow-x: auto; }
+table.mx { border-collapse: separate; border-spacing: 2px; font-size: 12px; }
+table.mx th { font-weight: 500; color: #c8c8d0; white-space: nowrap; }
+table.mx th.mx-row { text-align: right; padding-right: 8px; }
+table.mx th.mx-col { vertical-align: bottom; padding-bottom: 4px; text-align: center; max-width: 64px;
+                     white-space: normal; line-height: 1.15; }
+table.mx td.mx-cell {
+  width: 58px; height: 30px; text-align: center; border-radius: 3px;
+  font-variant-numeric: tabular-nums; font-weight: 600; cursor: default;
+  transition: background-color 0.25s;
+}
+table.mx td.mx-cell:hover { outline: 2px solid #ffffff; outline-offset: -1px; }
+
+/* Route matrix: many small cells, rotated column labels */
+table.mx-compact { font-size: 10px; border-spacing: 1px; }
+table.mx-compact td.mx-cell { width: 28px; height: 20px; border-radius: 2px; font-weight: 500; }
+table.mx-compact th.mx-col { height: 80px; max-width: none; padding-bottom: 2px; }
+table.mx-compact th.mx-col span {
+  display: inline-block; writing-mode: vertical-rl; transform: rotate(180deg); white-space: nowrap;
+}
+table.mx-compact th.mx-row { padding-right: 6px; }
+
+.matrix-tooltip {
+  display: none; position: fixed; z-index: 2000; pointer-events: none;
+  background: rgba(20, 20, 26, 0.96); color: #e6e6e6; border: 1px solid #3a3a45;
+  border-radius: 6px; padding: 7px 10px; font-size: 12px; line-height: 1.5; max-width: 300px;
+}
+
+/* Cumulative transfers chart (SVG, drawn by matrices.js) */
+.cum-chart { height: 120px; }
+.cum-chart .cum-grid  { stroke: #2a2a33; stroke-width: 0.8; }
+.cum-chart .cum-axis  { fill: #9a9aa5; font: 10px system-ui, sans-serif; }
+.cum-chart .cum-night { fill: none; stroke: #4a4a55; stroke-width: 1.5; }
+.cum-chart .cum-done  { fill: none; stroke: #00E5FF; stroke-width: 2.2; }
+.cum-chart .cum-dot   { fill: #ffffff; }

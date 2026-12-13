@@ -37,7 +37,7 @@ transfer_settings$setting_id <- seq_len(nrow(transfer_settings))
 # routes split: the last shared stop when they travel the same way, the first
 # shared stop when they travel opposite ways.
 corridor_match_m   <- 30
-corridor_min_stops <- 3
+corridor_min_stops <- 2   # 2: e.g. the 65 and 72 share only two stops on NE 145th St
 
 # Limits used when precomputing
 max_transfer_dist_m <- max(transfer_settings$max_dist_m)   # about 402 m (5 min at 3 mph)

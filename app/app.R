@@ -1,13 +1,16 @@
 #===========================================================
 # Seattle-area night transit: King County Metro + Sound Transit
 #
-# Map of routes running and transfers possible, by night and 5-minute frame,
-# 18:00 to 06:00. Play slowly or quickly through the night, change the transfer
-# settings, and follow the cumulative count of feasible transfers.
+# Two tabs, driven by one control panel (night, time, play buttons, transfer settings):
+#   Map: routes running and transfers possible, by night and 5-minute frame,
+#        18:00 to 06:00, with the cumulative count of feasible transfers.
+#   Travel times & transfers: average transit travel time from night activity areas
+#        to destinations, and transfers between routes, for the same 5-minute frame.
 #
 # Run from the project folder with: shiny::runApp("app")
 # Data comes from app/data/, written by scripts/07_app_data.R.
-# Styles are in www/styles.css; transfer symbols, vehicles and highlighting in www/transfers.js.
+# Styles are in www/styles.css; transfer symbols, vehicles and highlighting in www/transfers.js;
+# the two matrices and the tab switch in www/matrices.js.
 #===========================================================
 library(shiny)
 library(leaflet)
@@ -28,6 +31,8 @@ transfers         <- readRDS(file.path(data_dir, "transfers.rds"))          # li
 transfer_settings <- readRDS(file.path(data_dir, "transfer_settings.rds"))
 hubs              <- readRDS(file.path(data_dir, "hubs.rds"))               # where transfer symbols go
 vehicles          <- readRDS(file.path(data_dir, "vehicles.rds"))           # list, one table per night
+travel_times      <- readRDS(file.path(data_dir, "travel_times.rds"))       # list, one table per night
+tt_areas          <- readRDS(file.path(data_dir, "tt_areas.rds"))           # matrix row and column order
 
 # Shape -> route lookup, sent to the browser once so it can highlight a route's lines
 shape_routes <- sf::st_drop_geometry(shapes)[, c("shape_id", "route_id")]
@@ -80,6 +85,42 @@ legend_html <- HTML(paste0(
 
 time_ticks <- c("18:00", "21:00", "00:00", "03:00", "06:00")
 
+#---------------- Travel times & transfers tab ----------------
+# Shown over the map when its tab is selected; the control panel stays on top of both.
+# The matrices are HTML tables built and updated by www/matrices.js.
+rx_top_routes   <- 25          # routes shown in the route-to-route matrix; the rest are "Other routes"
+tt_scale_min    <- c(10, 120)  # travel-time colour scale, minutes (fixed for the whole night)
+
+matrix_tab <- div(
+  id = "matrix-tab", class = "matrix-tab",
+  div(class = "matrix-header", htmlOutput("matrix_header")),
+
+  div(class = "matrix-section",
+      h3("Average transit trip time, minutes"),
+      p(class = "matrix-note",
+        "From 10 stops in each night activity area (rows) to 10 stops in each destination (columns), ",
+        "on the trips that start in the 5-minute window, with at most one transfer: ",
+        "the average of the fastest 10 of those trips (all of them when there are fewer). ",
+        "Trip time runs from boarding the first vehicle to arriving, including the transfer; ",
+        "it does not include waiting for the first vehicle. ",
+        "Grey: no trip starts in the window."),
+      div(id = "tt-legend", class = "matrix-legend"),
+      div(id = "tt-matrix", class = "matrix-wrap")),
+
+  div(class = "matrix-section",
+      h3("Transfers between routes"),
+      p(class = "matrix-note",
+        "Feasible transfers from the arriving route (rows) to the departing route (columns), ",
+        "with the transfer settings in the panel. The ", rx_top_routes,
+        " routes with the most transfers tonight are shown; the rest are grouped as Other routes."),
+      radioButtons("rx_mode", NULL, inline = TRUE,
+                   choices = c("5 min window" = "window", "Cumulative from 6pm" = "cumulative")),
+      div(id = "rx-legend", class = "matrix-legend"),
+      div(id = "rx-matrix", class = "matrix-wrap")),
+
+  div(id = "matrix-tooltip", class = "matrix-tooltip")
+)
+
 # Last-modified time of a file in www/, used to version its URL
 asset_version <- function(file) {
   format(file.mtime(file.path("www", file)), "%Y%m%d%H%M%S")
@@ -92,9 +133,14 @@ ui <- bootstrapPage(
   tags$head(
     # The version query makes browsers fetch the files again after they change
     tags$link(rel = "stylesheet", href = paste0("styles.css?v=", asset_version("styles.css"))),
-    tags$script(src = paste0("transfers.js?v=", asset_version("transfers.js")))
+    tags$script(src = paste0("transfers.js?v=", asset_version("transfers.js"))),
+    tags$script(src = paste0("matrices.js?v=", asset_version("matrices.js")))
   ),
   leafletOutput("map", width = "100%", height = "100%"),
+  matrix_tab,
+  div(class = "tab-switch",
+      tags$button(class = "tab-btn active", `data-tab` = "map", "Map"),
+      tags$button(class = "tab-btn", `data-tab` = "matrix", "Travel times & transfers")),
   absolutePanel(
     class = "control-panel", top = 12, right = 12, draggable = TRUE,
     h4("Night transit: Metro + Sound Transit"),
@@ -118,7 +164,7 @@ ui <- bootstrapPage(
     div(class = "note", textOutput("setting_note")),
     div(class = "stats", htmlOutput("stats")),
     div(class = "chart-title", htmlOutput("cumulative_title")),
-    plotOutput("cumulative", height = "120px")
+    div(id = "cum-chart", class = "cum-chart")
   )
 )
 
@@ -128,10 +174,18 @@ ui <- bootstrapPage(
 server <- function(input, output, session) {
 
   #---------------- Selected frame and setting ----------------
-  frame <- reactive({
+  # The frame is kept on the server. Moving the slider sets it; while playing, each tick
+  # moves it on and the slider follows. A tick moves on only once the slider shows the
+  # last frame sent, so the server never gets ahead of what the browser can draw.
+  frame <- reactiveVal(0L)
+  slider_frame <- function() {
     f <- as.integer(difftime(input$time, night_t0, units = "secs")) %/% frame_s
     min(max(f, 0L), last_frame)
-  })
+  }
+  show_frame <- function(f) {
+    updateSliderInput(session, "time", value = night_t0 + f * frame_s,
+                      timeFormat = "%H:%M", timezone = "+0000")
+  }
 
   setting <- reactive({
     transfer_settings %>%
@@ -139,6 +193,11 @@ server <- function(input, output, session) {
              walk_min   == as.numeric(input$walk),
              speed_mph  == as.numeric(input$speed))
   })
+
+  # Which tab is showing (set by www/matrices.js). Each tab's updates run only while it
+  # shows, and catch up when it is shown again.
+  map_shown    <- reactive(is.null(input$active_tab) || input$active_tab == "map")
+  matrix_shown <- reactive(identical(input$active_tab, "matrix"))
 
   # The bit for this setting in each transfer's setting_mask
   setting_bit <- reactive(bitwShiftL(1L, setting()$setting_id - 1L))
@@ -153,10 +212,15 @@ server <- function(input, output, session) {
   #---------------- Playing: slow, fast, pause ----------------
   play_ms <- reactiveVal(0)   # 0 = paused
 
+  # The slider sets the frame, except while playing, when it only echoes the ticks
+  observeEvent(input$time, {
+    if (play_ms() == 0) frame(slider_frame())
+  })
+
   start_playing <- function(ms) {
     if (frame() >= last_frame) {   # at the end: start the night again
-      updateSliderInput(session, "time", value = night_t0,
-                        timeFormat = "%H:%M", timezone = "+0000")
+      frame(0L)
+      show_frame(0L)
     }
     play_ms(ms)
   }
@@ -164,19 +228,31 @@ server <- function(input, output, session) {
   observeEvent(input$play_fast, start_playing(play_fast_ms))
   observeEvent(input$pause, play_ms(0))
 
+  # Each frame shows for at least ms, and until the browser has drawn it (the slider
+  # echoes it back). Then the next frame goes out at once.
+  last_tick <- 0
   observe({
     ms <- play_ms()
     req(ms > 0)
-    invalidateLater(ms)
-    isolate({
+    input$time                              # re-check as soon as the browser shows a frame
+    recheck_in <- isolate({
       f <- frame()
+      since <- 1000 * (as.numeric(Sys.time()) - last_tick)
       if (f >= last_frame) {
         play_ms(0)
+        NA
+      } else if (slider_frame() != f) {     # still drawing (checked again on the echo)
+        ms
+      } else if (since < ms) {              # drawn early: hold the frame for the rest of ms
+        ms - since
       } else {
-        updateSliderInput(session, "time", value = night_t0 + (f + 1) * frame_s,
-                          timeFormat = "%H:%M", timezone = "+0000")
+        last_tick <<- as.numeric(Sys.time())
+        frame(f + 1L)
+        show_frame(f + 1L)
+        ms
       }
     })
+    if (!is.na(recheck_in)) invalidateLater(recheck_in)
   })
 
   # Show which play button is active
@@ -242,7 +318,7 @@ server <- function(input, output, session) {
   drawn <- reactiveValues(shapes = character(0), stops = character(0))
 
   observe({
-    req(input$map_zoom)   # wait until the map exists
+    req(input$map_zoom, map_shown())   # wait until the map exists; skip while it is hidden
     sh <- active_shapes()
     st <- active_stops()
 
@@ -324,18 +400,19 @@ server <- function(input, output, session) {
 
   # Send the hubs to the browser after the route lines are updated (lower priority)
   observe(priority = -1, {
-    req(input$map_zoom)
+    req(input$map_zoom, map_shown())
     h <- frame_hubs()
 
-    hub_rows <- if (is.null(h)) list() else
-      purrr::transpose(as.list(h %>% select(lat, lng, size, title, flash, top, from_names,
-                                            to_names, more, r1, r2, n1, n2, others)))
-    session$sendCustomMessage("transfer_hubs", list(hubs = hub_rows))
+    # Sent as columns: turning ~500 hubs into one JSON object each took ~0.9 s a frame
+    hub_cols <- if (is.null(h)) list() else
+      as.list(h %>% select(lat, lng, size, title, flash, top, from_names,
+                           to_names, more, r1, r2, n1, n2, others))
+    session$sendCustomMessage("transfer_hubs", list(hubs = hub_cols))
   })
 
   # Vehicles: one dot per running trip at the last stop it passed in this frame
   observe(priority = -1, {
-    req(input$map_zoom)
+    req(input$map_zoom, map_shown())
     v <- vehicles[[input$night]]
     v <- v[v$frame == frame(), ]
     session$sendCustomMessage("vehicles", list(lat = v$lat, lng = v$lng, color = v$color))
@@ -369,23 +446,125 @@ server <- function(input, output, session) {
                 format(cumulative()[frame() + 1L], big.mark = ","), "</b>"))
   })
 
-  output$cumulative <- renderPlot({
+  # The chart is drawn in the browser (www/matrices.js): the night's curve is sent when
+  # the night or setting changes, and only the current frame on each tick.
+  observe({
     cum <- cumulative()
-    f   <- frame()
-    x   <- 0:last_frame
-    ymax <- max(cum, 1)
-    par(mar = c(1.8, 3.4, 0.4, 0.6), bg = NA, fg = "#6a6a75", col.axis = "#9a9aa5",
-        cex.axis = 0.75, mgp = c(2, 0.35, 0), tck = -0.03, las = 1)
-    plot(x, cum, type = "n", xaxt = "n", yaxt = "n", xlab = "", ylab = "", bty = "n",
-         ylim = c(0, ymax), xaxs = "i")
-    abline(h = pretty(c(0, ymax), 3), col = "#2a2a33", lwd = 0.8)
-    lines(x, cum, col = "#4a4a55", lwd = 1.5)                 # whole night
-    lines(x[1:(f + 1)], cum[1:(f + 1)], col = "#00E5FF", lwd = 2.2)   # up to the selected time
-    points(f, cum[f + 1], pch = 19, col = "#ffffff", cex = 0.8)
-    axis(1, at = c(0, 36, 72, 108, 143), labels = time_ticks, lwd = 0, lwd.ticks = 1)
-    yt <- pretty(c(0, ymax), 3)
-    axis(2, at = yt, labels = ifelse(yt >= 1000, paste0(yt / 1000, "k"), yt), lwd = 0, lwd.ticks = 1)
-  }, bg = "transparent")
+    yt <- pretty(c(0, max(cum, 1)), 3)
+    session$sendCustomMessage("cum_data", list(
+      values = cum, y_ticks = yt,
+      y_labels = ifelse(yt >= 1000, paste0(yt / 1000, "k"), as.character(yt)),
+      x_ticks = c(0, 36, 72, 108, 143), x_labels = time_ticks
+    ))
+  })
+  observe({
+    session$sendCustomMessage("cum_frame", list(frame = frame()))
+  })
+
+  #================ Travel times & transfers tab ================
+  window_label <- reactive({
+    clock <- function(f) format(night_t0 + f * frame_s, "%H:%M", tz = "UTC")
+    paste0(clock(frame()), "–", clock(frame() + 1))
+  })
+
+  output$matrix_header <- renderUI({
+    s <- setting()
+    night_dates <- sub("^[^(]*", "", names(night_choices)[night_choices == input$night])   # "(Wed 9 – Thu 10 Dec)"
+    HTML(paste0(
+      "<div class='mh-title'>", input$night, " night ", night_dates, " &middot; ", window_label(), "</div>",
+      "<div class='mh-settings'>Transfer settings: ", s$buffer_min, " min buffer &middot; ",
+      s$walk_min, " min walk &middot; ", s$speed_mph, " mph (up to ", round(s$max_dist_m), " m)</div>"
+    ))
+  })
+  # The tab starts hidden; keep the header up to date anyway
+  outputOptions(output, "matrix_header", suspendWhenHidden = FALSE)
+
+  #---------------- Travel-time matrix ----------------
+  # Every cell of the matrix for this frame, row by row (origins) and column by column
+  # (destinations); NA where an area is both (no trip) or there is no data.
+  tt_grid <- expand.grid(dest_area = tt_areas$destinations, origin_area = tt_areas$origins,
+                         stringsAsFactors = FALSE)
+  observe({
+    req(matrix_shown())
+    tt <- travel_times[[input$night]]
+    tt <- tt[tt$window == frame(), ]
+    cells <- tt[match(paste(tt_grid$origin_area, tt_grid$dest_area),
+                      paste(tt$origin_area, tt$dest_area)), ]
+    session$sendCustomMessage("tt_frame", list(
+      rows = tt_areas$origins, cols = tt_areas$destinations,
+      trip = round(cells$mean_trip_min, 1), median = round(cells$median_trip_min, 1),
+      with_transfer = round(cells$share_with_transfer, 3), starting = cells$trips_starting,
+      used = cells$trips_used,
+      scale = tt_scale_min
+    ))
+  })
+
+  #---------------- Route-to-route transfer matrix ----------------
+  # Route display order: Link, RapidRide, streetcar, then buses by number
+  route_names <- route_activity %>% distinct(route_id, route_short_name, route_type)
+  route_order <- function(ids) {
+    r <- route_names[match(ids, route_names$route_id), ]
+    group <- case_when(r$route_type == 0 & startsWith(r$route_id, "2") ~ 1,   # Link
+                       grepl("^[A-Z] Line$", r$route_short_name)       ~ 2,   # RapidRide
+                       r$route_type == 0                                ~ 3,   # streetcar
+                       TRUE                                             ~ 4)
+    num <- suppressWarnings(as.numeric(gsub("[^0-9].*$", "", r$route_short_name)))
+    ids[order(group, num, r$route_short_name)]
+  }
+
+  # The routes shown tonight under this setting, and the transfer counts by frame
+  rx_data <- reactive({
+    tr <- night_transfers()
+    # Transfers each route takes part in, arriving or departing
+    busiest <- tibble(route_id = c(tr$from_route, tr$to_route)) %>%
+      count(route_id, sort = TRUE)
+    top <- route_order(head(busiest$route_id, rx_top_routes))
+    labels <- c(route_names$route_short_name[match(top, route_names$route_id)], "Other routes")
+
+    grp <- function(id) factor(ifelse(id %in% top, id, "other"), levels = c(top, "other"))
+    frame_f <- factor(tr$frame, levels = 0:last_frame)
+    from_g  <- grp(tr$from_route)
+    to_g    <- grp(tr$to_route)
+    as_array <- function(tab) array(as.integer(tab), dim = dim(tab))   # frame x from x to
+    cumulate <- function(a) apply(a, c(2, 3), cumsum)                  # summed over frames
+
+    counts <- as_array(table(frame_f, from_g, to_g))
+
+    # Distinct transfer locations: the hubs where riders get off the arriving route.
+    # In a window: hubs used in that window. Since 18:00: hubs used at least once so far,
+    # i.e. each hub counted from the first frame it is used.
+    hub_use <- unique(data.frame(frame = tr$frame, from_g, to_g, hub = tr$from_hub))
+    locations <- as_array(table(factor(hub_use$frame, levels = 0:last_frame),
+                                hub_use$from_g, hub_use$to_g))
+    first_use <- aggregate(frame ~ from_g + to_g + hub, data = hub_use, FUN = min)
+    new_locations <- as_array(table(factor(first_use$frame, levels = 0:last_frame),
+                                    factor(first_use$from_g, levels = levels(from_g)),
+                                    factor(first_use$to_g, levels = levels(to_g))))
+
+    # Colour scale: the largest count between two named routes. "Other routes" groups many
+    # routes, so its cells can be larger; they take the top colour.
+    named <- seq_along(top)
+    cumulative <- cumulate(counts)
+    list(labels = labels,
+         window = counts, cumulative = cumulative,
+         locations_window = locations, locations_cumulative = cumulate(new_locations),
+         max_window     = max(counts[, named, named], 1L),
+         max_cumulative = max(cumulative[, named, named], 1L))
+  })
+
+  observe({
+    req(matrix_shown())
+    d <- rx_data()
+    mode <- input$rx_mode
+    f <- frame() + 1L
+    session$sendCustomMessage("rx_frame", list(
+      labels = d$labels,
+      counts = as.vector(t(d[[mode]][f, , ])),       # row by row: from route, then to route
+      locations = as.vector(t(d[[paste0("locations_", mode)]][f, , ])),
+      max = if (mode == "window") d$max_window else d$max_cumulative,
+      mode = mode
+    ))
+  })
 }
 
 shinyApp(ui, server)
