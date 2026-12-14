@@ -9,7 +9,7 @@
 #   3. install.packages("rsconnect")
 #
 # Then run this script whenever the app or its data change. The app data in app/data/
-# must be up to date first: run scripts/07_app_data.R.
+# must be up to date first: run scripts/13_app_data.R.
 #
 # Afterwards, put the app's address (https://<account>.shinyapps.io/night-transit/) in
 # dashboard_url at the top of index.qmd and render the notebook again.

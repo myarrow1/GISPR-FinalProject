@@ -1,6 +1,6 @@
 ---
 title: "Night Transit Service Dashboard"
-subtitle: "How transfers work at night on King County Metro and Sound Transit, 6pm to 6am"
+subtitle: "A look at rider transfers on King County Metro and Sound Transit, 6pm to 6am"
 author: "Matt Yarrow"
 date: today
 format:
@@ -40,7 +40,7 @@ source(here("R", "gtfs_helpers.R"))
 source(here("R", "transfer_settings.R"))
 
 # The exploration and the live results read the pipeline's outputs (outputs/*.rds).
-# They are not on GitHub (too large): run scripts/01 ... 12 to rebuild them.
+# They are not on GitHub (too large): run scripts/01 ... 13 to rebuild them.
 has_outputs <- file.exists(here("outputs", "merged_gtfs.rds"))
 
 # Colors used in the diagrams
@@ -54,15 +54,31 @@ theme_diagram <- theme_void(base_size = 12) +
   theme(plot.title = element_text(face = "bold"), plot.margin = margin(10, 10, 10, 10))
 ```
 
+# Background and Guiding Question {#sec-background}
+
+We know that the number of active bus routes and bus frequencies both fall at night. We also know that Link light rail service stops operating for several hours each night. Fewer routes and longer gaps between buses leave riders with fewer attractive transit travel options at night. A question that is harder to answer is how personal preferences around transfers at night impact the travel options available. 
+
+Transfers are especially hard at night:
+
+- **Waits feel longer.** Riders perceive waiting time as up to three times longer than it
+  really is, so a long gap between connecting buses weighs even more heavily.
+- **Feelings of safety change after dark, and differently by group.** For example, 48% of women report feeling unsafe travelling alone after dark, compared with 11% during the day. For a lot of people, waiting at a stop to change buses is something they like to minimize or avoid.
+
+It is also hard to paint a single picture of night service in the Seattle and King County. Travel and transfer options do not just drop at one point in the evening: they change throughout the night, as routes stop running, frequencies fall and Link light rail closes.
+
+::: {.callout-important}
+## Guiding questions
+How can we use maps and graphs to visualize how transit service and transfers change through the night? Are there any takeaways that could help us determine where to add service at night?
+:::
+
 # Introduction
 
-When King County Metro and Sound Transit service thins out at night, a trip that needs a
-transfer can become impossible. This notebook explains the **Night Transit Service
-Dashboard**: what it shows, the decisions behind it, and the R code that builds it.
+When King County Metro and Sound Transit link light rail service thins out at night, transfer can be important to making certain trips possible. However, transfers that feel acceptable to riders are less available. This means that links between certain night activity centers and certain residential areas of the Seattle region become less accessible or impossible at night. This notebook explains the **Night Transit Service
+Dashboard** created to explore this topic: what it shows, the decisions behind it, and the R code that builds it.
 
 It has three parts:
 
-1. **My early exploration** (@sec-explore): the code I wrote myself to understand the
+1. **Initial explorations** (@sec-explore): the code I wrote or adapted to understand the
    structure of the GTFS data. The original graphs and maps are reproduced here.
 2. **The concepts behind the dashboard** (@sec-concepts): what counts as a transfer at night,
    how stops are grouped, and how shared corridors are handled. I completed the dashboard with
@@ -75,12 +91,12 @@ It has three parts:
 ## Working through this notebook
 Open `gispr-project.Rproj` in RStudio, then open `index.qmd`. Every chunk can be run on its
 own (Ctrl+Enter). The exploration and result chunks need the pipeline's outputs in
-`outputs/`; if they are missing, run `scripts/01_prepare_feeds.R` to `scripts/12_centre_reach.R`
-in order. The pipeline code in @sec-workflow is shown but not run (`eval: false`), because some
-steps take several minutes. Click **Render** to rebuild the HTML in `docs/`.
+`outputs/`; if they are missing, run `scripts/01_prepare_feeds.R` to `scripts/13_app_data.R`
+in order. The pipeline code in @sec-workflow is shown but not run, because some
+steps take several minutes. 
 :::
 
-# My early exploration of the GTFS data {#sec-explore}
+# Working with GTFS data - initial explorations {#sec-explore}
 
 This is the exploratory code from `GISPR_test_code.R`. Some of it is adapted from the
 [tidytransit service patterns vignette](https://r-transit.github.io/tidytransit/articles/servicepatterns.html).
@@ -96,7 +112,7 @@ merged_gtfs$agency
 ## Service patterns
 
 A GTFS feed does not list the dates each trip runs. It lists *services* (`service_id`),
-and the dates each service runs. tidytransit groups services that run on the same dates
+and the dates each service runs. The tidytransit R library groups services that run on the same dates
 into *service patterns*. Plotting the patterns against the calendar shows how many different
 schedules the two agencies run.
 
@@ -106,8 +122,10 @@ schedules the two agencies run.
 #| fig-width: 10
 #| fig-height: 6
 # 1. Join dates with their service pattern definitions
+#    (many dates per pattern, and many service_ids per pattern: many-to-many is expected)
 date_servicepattern_table <- merged_gtfs$.$dates_servicepatterns %>%
-  left_join(merged_gtfs$.$servicepatterns, by = "servicepattern_id")
+  left_join(merged_gtfs$.$servicepatterns, by = "servicepattern_id",
+            relationship = "many-to-many")
 
 # 2. Add the raw calendar attributes (start_date, end_date, weekday flags) via service_id
 full_schedule_table <- date_servicepattern_table %>%
@@ -122,67 +140,21 @@ plot_data <- full_schedule_table %>%
 ggplot(plot_data) +
   theme_bw() +
   geom_point(aes(x = date, y = servicepattern_id, color = weekday), size = 1) +
-  scale_x_date(breaks = scales::date_breaks("1 month")) +
-  theme(legend.position = "bottom") +
+  # Month over year, so the date labels fit side by side
+  scale_x_date(date_breaks = "1 month", date_labels = "%b\n%Y") +
+  # Larger legend: bigger text and dots
+  guides(color = guide_legend(override.aes = list(size = 4), nrow = 1)) +
+  theme(legend.position = "bottom",
+        legend.text  = element_text(size = 13),
+        legend.title = element_text(size = 14, face = "bold")) +
   labs(x = "Date", y = "Service Pattern ID", color = "Day of Week")
-```
-
-## Trips per day, as a calendar
-
-```{r}
-#| label: explore-calendar
-#| eval: !expr has_outputs
-#| fig-width: 10
-#| fig-height: 8
-# 1. Map trips to service patterns via service_id
-trips_servicepattern <- left_join(
-  select(merged_gtfs$trips, trip_id, service_id),
-  merged_gtfs$.$servicepatterns,
-  by = "service_id"
-)
-
-# 2. Join with service pattern dates and count active trips per date
-trip_dates <- left_join(
-  merged_gtfs$.$dates_servicepatterns,
-  trips_servicepattern,
-  by = "servicepattern_id",
-  relationship = "many-to-many"
-)
-
-trip_dates_count <- trip_dates %>%
-  mutate(date = ymd(date)) %>%
-  group_by(date) %>%
-  summarise(count = dplyr::n(), .groups = "drop")
-
-# 3. Calendar grid positions for monthly facets
-trip_dates_count <- trip_dates_count %>%
-  mutate(
-    weekday = wday(date, label = TRUE, abbr = TRUE, week_start = 7),
-    day_of_month = day(date),
-    first_day_of_month = wday(date - day_of_month, week_start = 7),
-    week_of_month = ceiling((day_of_month - as.numeric(weekday) - first_day_of_month) / 7),
-    month = month(date, label = TRUE, abbr = FALSE)
-  )
-
-# 4. Calendar heatmap
-ggplot(trip_dates_count, aes(x = weekday, y = -week_of_month)) +
-  theme_bw() +
-  facet_wrap(~month, ncol = 3) +
-  geom_tile(aes(fill = count, colour = "grey50")) +
-  geom_text(aes(label = day_of_month), size = 3, colour = "grey20") +
-  scale_fill_gradient(low = "cornsilk1", high = "DarkOrange", na.value = "white") +
-  scale_color_manual(guide = "none", values = "grey50") +
-  theme(axis.text.y = element_blank(), axis.ticks.y = element_blank(),
-        panel.grid = element_blank(), legend.position = "bottom") +
-  labs(x = NULL, y = NULL, fill = "# Trips") +
-  coord_fixed()
 ```
 
 ## Finding full-service days
 
 With so many service patterns, it is hard to find days when all regular service runs.
-This maps trips to dates and picks, for each day type, the first date with at least 95% of
-that day type's busiest service.
+This code maps trips to dates and picks, for each day type, the first date with at least 95% of
+that day type's busiest service. The first calendar days listed in a feed may not have a fully scheduled service day.
 
 ```{r}
 #| label: explore-full-days
@@ -209,15 +181,13 @@ selected_dates_df <- daily_trip_summary %>%
   group_by(weekday) %>%
   summarise(first_full_date = min(date), .groups = "drop") %>%
   filter(weekday %in% c("Tuesday", "Saturday", "Sunday"))
-
-selected_dates_df
 target_dates <- setNames(as.character(selected_dates_df$first_full_date), selected_dates_df$weekday)
+selected_dates_df
 ```
 
 ## Trips by route and hour
 
-For the 20 busiest routes, the number of trips starting in each hour of the day. The black
-squares are hours with no trip starting: most routes stop for several hours overnight.
+It can be helpful to understand the levels of service assigned to different routes, by service day. It gives us a sense of what night service levels might be. This code finds the number of trips starting in each hour of the day for the 20 busiest routes in the combined gtfs. The black squares are hours with no trips starting: many routes stop for several hours overnight.
 
 ```{r}
 #| label: explore-hourly
@@ -277,7 +247,7 @@ ggplot(plot_data, aes(x = hour, y = trip_count, color = day_type)) +
                         "Black squares: no trip starts in that hour.", sep = "\n"),
        x = "Hour of Day", y = "Number of Trips", color = "Day of Week") +
   theme(legend.position = "bottom",
-        strip.text.y = element_text(angle = 0, size = 8, face = "bold"),
+        strip.text.y = element_text(angle = 0, size = 10, face = "bold"),
         strip.background = element_rect(fill = "gray95"),
         panel.grid.minor = element_blank())
 ```
@@ -347,36 +317,69 @@ leaflet() %>%
             labels = "Station Entrances", opacity = 0.9)
 ```
 
-## Bus routes running at night
+## Routes running at night
 
-The last exploration step: which bus routes run between 21:00 and 06:00 on a full-service
-weekday. GTFS times past midnight are written as 24:00 to 29:59, so both ranges are checked.
+The last exploration step: which bus routes, Link lines and streetcar lines run between 6pm
+and 6am, with the number of trips on each service day. GTFS times past midnight are written as
+24:00 to 29:59, so a night is the evening on that day's schedule plus the early morning on the
+next day's schedule.
 
 ```{r}
 #| label: explore-night-routes
 #| eval: !expr has_outputs
-d   <- as.Date(target_dates[["Tuesday"]])
-dow <- tolower(weekdays(d))
+# Services running on a date: the weekly calendar, plus added dates, minus removed dates
+active_services <- function(d) {
+  dow <- tolower(weekdays(d))
+  cal_svc <- merged_gtfs$calendar %>%
+    filter(start_date <= d, end_date >= d, .data[[dow]] == 1) %>%
+    pull(service_id)
+  cd_on_d <- merged_gtfs$calendar_dates %>% filter(date == d)
+  setdiff(unique(c(cal_svc, filter(cd_on_d, exception_type == 1)$service_id)),
+          filter(cd_on_d, exception_type == 2)$service_id)
+}
 
-# Services running on date d: the weekly calendar, plus added dates, minus removed dates
-cal_svc <- merged_gtfs$calendar %>%
-  filter(start_date <= d, end_date >= d, .data[[dow]] == 1) %>%
-  pull(service_id)
-cd_on_d <- merged_gtfs$calendar_dates %>% filter(date == d)
-active_svc <- setdiff(unique(c(cal_svc, filter(cd_on_d, exception_type == 1)$service_id)),
-                      filter(cd_on_d, exception_type == 2)$service_id)
+# Bus routes (route_type 3), plus Link lines and streetcars (route_type 0).
+# Sounder (2) and the water taxis (4) are left out.
+night_routes_pool <- merged_gtfs$routes %>%
+  filter(route_type %in% c(0, 3)) %>%
+  distinct(route_id, route_short_name)
 
-night_bus_routes <- merged_gtfs$trips %>%
-  filter(service_id %in% active_svc) %>%
-  distinct(trip_id, route_id) %>%
-  inner_join(merged_gtfs$stop_times %>% select(trip_id, arrival_time, departure_time), by = "trip_id") %>%
+# Each trip's first stop time, as "HH:MM:SS" (times after midnight run 24:00 to 29:59)
+trip_start <- merged_gtfs$stop_times %>%
   mutate(t = coalesce(pad_t(departure_time), pad_t(arrival_time))) %>%
-  filter(!is.na(t), (t >= "21:00:00" & t < "30:00:00") | t < "06:00:00") %>%
-  distinct(route_id) %>%
-  inner_join(merged_gtfs$routes %>% filter(route_type == 3) %>%
-               distinct(route_id, route_short_name, route_long_name), by = "route_id")
+  filter(!is.na(t)) %>%
+  group_by(trip_id) %>%
+  summarise(t = min(t), .groups = "drop")
 
-nrow(night_bus_routes)
+# Trips starting between 6pm and 6am on the night that begins on date d:
+# 18:00-29:59 on day's own schedule, plus 00:00-05:59 on the next day's schedule
+night_trips <- function(d) {
+  evening <- merged_gtfs$trips %>%
+    filter(service_id %in% active_services(d)) %>%
+    inner_join(trip_start, by = "trip_id") %>%
+    filter(t >= "18:00:00", t < "30:00:00")
+  early <- merged_gtfs$trips %>%
+    filter(service_id %in% active_services(d + 1)) %>%
+    inner_join(trip_start, by = "trip_id") %>%
+    filter(t < "06:00:00")
+  bind_rows(evening, early) %>% distinct(trip_id, route_id)
+}
+
+# Trips per route for each service day, one column per day
+nights <- c(Weekday = "Tuesday", Saturday = "Saturday", Sunday = "Sunday")
+night_bus_routes <- imap(nights, function(day, label) {
+  night_trips(as.Date(target_dates[[day]])) %>%
+    count(route_id, name = "trips") %>%
+    mutate(service_day = label)
+}) %>%
+  bind_rows() %>%
+  pivot_wider(names_from = service_day, values_from = trips, values_fill = 0) %>%
+  inner_join(night_routes_pool, by = "route_id") %>%
+  select(route_id, route_short_name, all_of(names(nights))) %>%
+  arrange(desc(Weekday))
+
+cat("Number of bus routes, Link lines and streetcar lines operating between 6pm and 6am:", nrow(night_bus_routes), "\n")
+
 head(night_bus_routes, 10)
 ```
 
@@ -396,24 +399,24 @@ parameters, set on the dashboard's control bar, decide this:
 |---|---|---|
 | **Transfer buffer** | 1, 3, 5 min | Buses run late and schedules vary. The buffer is applied at the start of the transfer, before the walk: the larger it is, the more likely the transfer works in practice. |
 | **Longest walk** | 1, 3, 5 min | Some riders are comfortable walking further to make a transfer at night; others are not. A longer walk can mean more street crossings and poorly lit streets. |
-| **Walking speed** | 1, 2, 3 mph | People have different physical abilities. With the longest walk, the speed sets the radius around the arrival stop where a transfer is looked for. |
+| **Walking speed** | 1, 2, 3 mph | People have different physical abilities. Together the time of the "longest walk" and the waling speed provide the radius around the arrival stop where a transfer is feaible. |
 
 A transfer from an arrival to a departure is **feasible** when both hold:
 
 1. **Distance**: walk distance ≤ longest walk × walking speed
-2. **Time**: departure − arrival ≥ buffer + walk distance ÷ walking speed (+ 2 min to or from a Link platform)
+2. **Time**: departure − arrival ≥ transfer buffer + walk distance ÷ walking speed (+ 2 min to or from a Link platform)
 
-The departure is searched for in a window of 1 to 12 minutes after the arrival: 12 minutes is
+The departure is searched for in a window of 2 to 12 minutes after the arrival: 12 minutes is
 the largest buffer (5) plus the longest walk (5) plus the Link extra (2).
 
 ```{r}
 #| label: fig-transfer
-#| fig-cap: "A transfer at night. Top: the time needed (buffer, then walk, then the Link extra if one side is Link). Bottom: the walking radius around the arrival stop for a 3-minute walk at each walking speed."
+#| fig-cap: "A transfer at night: a conceptual diagram of the time needed (buffer, then walk, then the Link extra if one side is Link)."
 #| fig-width: 10
-#| fig-height: 8
+#| fig-height: 4.5
 library(patchwork)
 
-# --- Top: the timeline of one transfer (buffer 3 min, walk 130 m at 2 mph, to Link) ---
+# --- The timeline of one transfer (buffer 3 min, walk 130 m at 2 mph, to Link) ---
 buffer_min <- 3; walk_m <- 130; speed_mph <- 2
 walk_min  <- walk_m / (speed_mph * mph_to_m_per_s) / 60          # about 2.4 min
 need      <- buffer_min + walk_min + link_extra_min              # time the transfer needs
@@ -450,32 +453,8 @@ timeline <- ggplot() +
   theme_diagram +
   theme(axis.text.x = element_text(colour = "grey40"), axis.title.x = element_text(colour = "grey40"))
 
-# --- Bottom: the walking radius for a 3-minute walk at 1, 2 and 3 mph ---
-circle <- function(r, n = 120) tibble(a = seq(0, 2 * pi, length.out = n), x = r * cos(a), y = r * sin(a))
-radii <- tibble(speed_mph = 1:3, r = 3 * 60 * speed_mph * mph_to_m_per_s) %>%
-  mutate(label = sprintf("%d mph: %d m", speed_mph, round(r)))
-rings <- radii %>% rowwise() %>% mutate(pts = list(circle(r))) %>% unnest(pts)
-stops <- tibble(x = c(60, -110, 150, -40, 230), y = c(40, 70, -120, -260, 60),
-                name = c("Stop 1", "Stop 2", "Stop 3", "Stop 4", "Stop 5"))
-stops$dist <- sqrt(stops$x^2 + stops$y^2)
-
-radius_plot <- ggplot() +
-  geom_path(data = rings, aes(x, y, group = speed_mph, linewidth = factor(speed_mph)),
-            colour = col_b, alpha = 0.7) +
-  geom_text(data = radii, aes(x = 0, y = r + 14, label = label), size = 3.2, colour = col_b) +
-  geom_point(data = stops, aes(x, y), shape = 21, size = 4, fill = "white", colour = "grey30") +
-  geom_label(data = stops, aes(x + 12, y, label = sprintf("%s: %d m", name, round(dist))), size = 2.9,
-             hjust = 0, label.size = 0, fill = "white", alpha = 0.85) +
-  geom_point(aes(0, 0), size = 5, colour = col_a) +
-  annotate("label", x = 0, y = -30, label = "Bus A arrival stop", size = 3.2, fontface = "bold",
-           label.size = 0, fill = "white") +
-  scale_linewidth_manual(values = c(0.5, 0.8, 1.1), guide = "none") +
-  coord_equal(xlim = c(-300, 360)) +
-  labs(title = "Space: longest walk × walking speed = transfer radius",
-       subtitle = "3-minute walk: Bus B can be boarded at any stop inside the ring for the rider's speed") +
-  theme_diagram
-
-timeline / radius_plot + plot_layout(heights = c(1, 1.6))
+# Print the diagram (a ggplot stored in a variable only shows when printed)
+timeline
 ```
 
 All 27 combinations of the three parameters are computed in advance, so the dashboard can
@@ -490,14 +469,14 @@ transfer_settings %>%
   pivot_wider(names_from = speed_mph, values_from = max_dist_m, names_prefix = "Walking speed ") %>%
   rename(`Longest walk (min)` = walk_min) %>%
   mutate(across(starts_with("Walking"), ~ paste(.x, "m"))) %>%
-  knitr::kable()
+  knitr::kable(align = "l")   # left-justify every column (numbers would otherwise sit right)
 ```
 
 Two more rules keep the count honest:
 
 - **One transfer per route and direction.** A rider arriving on Bus A is given only the
   *earliest* feasible departure of each other route and direction. A later bus of the same
-  route is the same transfer, missed.
+  route is the same transfer, but is ussually outside the transfer window, so it is considered missed.
 - **No transfers to the same route.** Changing from route 7 to route 7 is not a transfer.
 
 ## Grouping stops into transfer locations
@@ -507,12 +486,10 @@ each corner. The dashboard groups stops into **hubs**:
 
 - **Street stops**: bus and streetcar stops within **50 m** of each other form a hub, directly
   or through a chain (corner 1 is close to corner 2, which is close to corner 3).
-- **Link stations**: each station is one hub, however far apart its platforms. Walks to and
-  from a platform are measured from the station's **entrances**, where riders actually enter
-  the street.
+- **Link stations**: each station is one hub, however far apart its entrances and platforms. The 2 min addition to the transfer time window accounts for the time it takes to get to a platform from an entrance.
 
 Hubs are where the map draws transfer symbols, and they are the origins and destinations of
-the travel-time matrix and the connectivity index. The transfer rule itself still uses
+the travel-time matrix and the connectivity index. The transfer rule itself uses
 the real distance between the two stops.
 
 ```{r}
@@ -521,10 +498,10 @@ the real distance between the two stops.
 #| fig-width: 10
 #| fig-height: 4.8
 # --- Left: an intersection ---
-corner <- tibble(name = c("NB", "SB", "EB", "WB"), x = c(14, -14, 22, -22), y = c(-22, 22, 14, -14))
+corner <- tibble(name = c("NB", "SB", "WB", "EB"), x = c(14, -14, 22, -22), y = c(-22, 22, 14, -14))
 links <- tibble(x = c(14, -14, -22, -22), y = c(-22, 22, -14, -14),
                 xend = c(22, 22, 14, -14), yend = c(14, 14, -22, 22))   # pairs within 50 m
-far <- tibble(x = 130, y = 14, name = "EB (next block)")
+far <- tibble(x = 130, y = -14, name = "EB (next block)")   # south side, like the other EB stop
 
 hub_plot <- ggplot() +
   annotate("rect", xmin = -160, xmax = 170, ymin = -7, ymax = 7, fill = "grey88") +   # east-west street
@@ -536,11 +513,15 @@ hub_plot <- ggplot() +
   geom_point(data = corner, aes(x, y), size = 4, colour = col_a) +
   geom_text(data = corner, aes(x * 1.75, y * 1.75, label = name), size = 3) +
   geom_point(data = far, aes(x, y), size = 4, colour = col_a) +
-  geom_text(data = far, aes(x, y + 16, label = name), size = 3) +
-  annotate("point", x = 130, y = 14, shape = 21, size = 12, colour = "grey50", fill = NA) +
+  geom_text(data = far, aes(x, y - 28, label = name), size = 3) +
+  annotate("point", x = 130, y = -14, shape = 21, size = 12, colour = "grey50", fill = NA) +
+  # Arrow from Hub 1 to the stop on the next block: too far to join, so it is Hub 2
+  annotate("segment", x = 48, xend = 117, y = -14, yend = -14, colour = "grey30",
+           arrow = arrow(length = unit(2, "mm"))) +
+  annotate("text", x = 82, y = -25, label = "over 50 m apart", size = 2.8, colour = "grey30") +
   annotate("text", x = 0, y = -62, label = "Hub 1: 4 stops (each within 50 m of another)",
            colour = col_b, size = 3.3, fontface = "bold") +
-  annotate("text", x = 130, y = -12, label = "Hub 2", colour = "grey40", size = 3.3, fontface = "bold") +
+  annotate("text", x = 130, y = 16, label = "Hub 2", colour = "grey40", size = 3.3, fontface = "bold") +
   coord_equal(xlim = c(-160, 170), ylim = c(-80, 80)) +
   labs(title = "Street stops: one hub per corner group") +
   theme_diagram
@@ -572,49 +553,11 @@ station_plot <- ggplot() +
 hub_plot + station_plot + plot_layout(widths = c(1.4, 1))
 ```
 
-The code is short. Stops within 50 m are neighbours; a breadth-first search follows chains of
-neighbours to label each connected group (from `R/stop_hubs.R`):
-
-```{r}
-#| label: code-hubs
-#| eval: false
-build_stop_hubs <- function(stops_sf, radius_m = 50) {
-  street <- stops_sf[stops_sf$mode != "link", ]
-  nb <- sf::st_is_within_distance(street, street, dist = radius_m)   # neighbours of each stop
-
-  # Label connected groups: start at an unlabelled stop, then label its neighbours,
-  # their neighbours, and so on
-  comp <- rep(NA_integer_, nrow(street))
-  n_comp <- 0L
-  for (i in seq_len(nrow(street))) {
-    if (!is.na(comp[i])) next
-    n_comp <- n_comp + 1L
-    comp[i] <- n_comp
-    queue <- i
-    while (length(queue) > 0) {
-      nbrs <- nb[[queue[1]]]
-      queue <- queue[-1]
-      nbrs <- nbrs[is.na(comp[nbrs])]
-      comp[nbrs] <- n_comp
-      queue <- c(queue, nbrs)
-    }
-  }
-
-  # Each Link station is its own hub
-  link <- sf::st_drop_geometry(stops_sf)[stops_sf$mode == "link", ]
-  dplyr::bind_rows(
-    tibble::tibble(stop_id = street$stop_id, hub_id = paste0("H", comp)),
-    tibble::tibble(stop_id = link$stop_id,   hub_id = paste0("S", link$station_id))
-  )
-}
-```
-
 ## Shared corridors
 
-Many routes run together for several stops, for example along 3rd Avenue downtown, and then
+Many routes run together for several stops, for example along 3rd Avenue in Downtown Seattle, and then
 split. While they run together, changing from one to the other gets the rider nowhere new:
-they could just stay on the first bus. Counting those as transfers would make every
-downtown stop look like a major transfer hub.
+they could just stay on the first bus. Counting those as transfers would inflate the transfer numbers at stops along shared corridors.
 
 So where two routes share a corridor, a transfer between them is kept **only where they
 split**:
@@ -637,10 +580,15 @@ shared <- tibble(name = paste0("S", 1:5), x = 1:5, y = 0,
 ggplot() +
   # Route A: from the west, along the corridor, then north
   annotate("path", x = c(-1, 0.6, 1, 5, 5.4, 6.6), y = c(0.12, 0.12, 0.06, 0.06, 0.12, 1.2),
-           colour = col_a, linewidth = 1.6) +
+           colour = col_a, linewidth = 1.6, arrow = arrow(length = unit(4, "mm"), type = "closed")) +   # arrowhead: direction of travel
   # Route B: from the south, along the corridor, then north-east
   annotate("path", x = c(-0.2, 0.6, 1, 5, 5.4, 7.2), y = c(-1.2, -0.12, -0.06, -0.06, -0.12, 0.6),
-           colour = col_b, linewidth = 1.6) +
+           colour = col_b, linewidth = 1.6, arrow = arrow(length = unit(4, "mm"), type = "closed")) +
+  # Arrows along the corridor: both routes travel in the same direction through S1 to S5
+  annotate("segment", x = c(1.35, 2.35, 3.35, 4.35), xend = c(1.65, 2.65, 3.65, 4.65), y = 0.06, yend = 0.06,
+           colour = col_a, linewidth = 1, arrow = arrow(length = unit(2.5, "mm"), type = "closed")) +
+  annotate("segment", x = c(1.35, 2.35, 3.35, 4.35), xend = c(1.65, 2.65, 3.65, 4.65), y = -0.06, yend = -0.06,
+           colour = col_b, linewidth = 1, arrow = arrow(length = unit(2.5, "mm"), type = "closed")) +
   annotate("text", x = -1, y = 0.32, label = "Route A (from the west)", hjust = 0, colour = col_a,
            fontface = "bold", size = 3.5) +
   annotate("text", x = -0.1, y = -1.3, label = "Route B (from the south)", hjust = 0, colour = col_b,
@@ -652,7 +600,7 @@ ggplot() +
   geom_text(data = shared, aes(x, y - 0.38, label = if_else(kept, "✓ transfer kept", "✗ dropped"),
                                colour = kept), size = 3.3, fontface = "bold") +
   scale_colour_manual(values = c(`TRUE` = col_ok, `FALSE` = col_no), guide = "none") +
-  annotate("text", x = 3, y = 0.75, label = "Shared corridor: A and B serve the same stops",
+  annotate("text", x = 3, y = 0.75, label = "Shared corridor: A and B serve the same stops, in the same direction",
            size = 3.3, colour = "grey40") +
   coord_cartesian(xlim = c(-1.1, 7.8), ylim = c(-1.4, 1.45)) +
   theme_diagram
@@ -685,16 +633,16 @@ stages <- tibble(
   stage = factor(c("Acquire", "Prepare", "Integrate", "Visualize", "Communicate"),
                  levels = c("Acquire", "Prepare", "Integrate", "Visualize", "Communicate")),
   x = 1:5,
-  scripts = c("01 download &\nmerge feeds",
-              "02 service nights\n03 stops, stations,\nroute shapes",
-              "04 stop pairs\n04b shared corridors\n05 transfers\n06 route activity\n08-12 travel times,\nreach, owl routes",
-              "07 app data\napp/ Shiny\ndashboard",
-              "Conclusions tab\nthis notebook\nGitHub + shinyapps.io")
+  scripts = c("1 download &\nmerge feeds",
+              "2 service nights\n3 stops, stations,\nroute shapes",
+              "4 stop pairs\n4b shared corridors\n5 transfers\n6 route activity\n8-12 travel times\nand reach",
+              "13 app data\napp/ Shiny\ndashboard",
+              "Conclusions tab\nQuarto notebook\nGitHub + shinyapps.io")
 )
 ggplot(stages) +
   geom_tile(aes(x, 0.12, fill = stage), width = 0.9, height = 0.8, alpha = 0.18) +
   geom_text(aes(x, 0.42, label = stage, colour = stage), fontface = "bold", size = 4.5) +
-  geom_text(aes(x, 0.05, label = scripts), size = 3.1, lineheight = 0.95) +
+  geom_text(aes(x, 0.05, label = scripts), size = 3.8, lineheight = 0.95) +
   annotate("segment", x = 1:4 + 0.46, xend = 1:4 + 0.54, y = 0.12, yend = 0.12,
            arrow = arrow(length = unit(2.5, "mm")), linewidth = 0.8, colour = "grey40") +
   scale_fill_manual(values = c("#5b7fa3", "#2e9e5b", "#E39A00", "#378ADD", "#9c3f16"), guide = "none") +
@@ -762,7 +710,7 @@ night_stop_events <- map2(nights$night, nights$evening_date, build_night) |> bin
 **`scripts/03_spatial_layers.R`**: the stops used at night (with their mode: bus, streetcar or
 Link), the **access points** that walks are measured from (a street stop itself; a Link
 platform's station entrances), and simplified route lines. Stops are projected to UTM zone 10N
-so distances are in metres.
+so distances are in meters.
 
 ```{r}
 #| label: code-prepare-spatial
@@ -856,8 +804,7 @@ corridor_drops <- corridors |>
 
 **`scripts/05_transfer_events.R`**: the transfers themselves. For every arrival, find
 departures on *other* routes from nearby stops 1 to 12 minutes later, drop the shared-corridor
-ones, then test each of the 27 settings. Each transfer stores the settings it meets as a
-**bitmask** (one bit per setting), so one table serves all 27 settings.
+ones, then test each of the 27 settings. One table created to serve all 27 settings.
 
 ```{r}
 #| label: code-transfers
@@ -911,7 +858,7 @@ The remaining integration steps build the dashboard's other views:
 | Script | What it does |
 |---|---|
 | `06_route_activity.R` | Which routes and shapes are running in each 5-minute frame, so lines appear and disappear on the map. |
-| `08_od_points.R` | Up to 10 hubs around the centre of each night activity area and destination, for the travel-time matrix. |
+| `08_od_points.R` | Up to 10 hubs around the center of each night activity area and destination, for the travel-time matrix. |
 | `09_travel_times.R` | Fastest trips between areas (at most one transfer) with a connection scan algorithm in C++ (`R/csa.cpp`). |
 | `10_reach_index.R` | The Night Reach Index: stops reachable within 45 minutes from each hub, each hour, each setting (`R/reach.cpp`). |
 | `11_owl_routes.R` | The six routes that would best fill the 01:00–04:00 gap with 30-minute service. |
@@ -919,7 +866,7 @@ The remaining integration steps build the dashboard's other views:
 
 ## Visualize
 
-**`scripts/07_app_data.R`** exports small, app-ready tables to `app/data/`, so the app folder
+**`scripts/13_app_data.R`** exports small, app-ready tables to `app/data/`, so the app folder
 can be deployed on its own. **`app/app.R`** is the Shiny dashboard: a Leaflet map with a
 control bar (night, time, the three transfer settings), plus three more tabs. The heavy
 lifting was done in advance, so the app mostly filters:

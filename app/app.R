@@ -8,7 +8,7 @@
 #        to destinations, and transfers between routes, for the same 5-minute frame.
 #
 # Run from the project folder with: shiny::runApp("app")
-# Data comes from app/data/, written by scripts/07_app_data.R.
+# Data comes from app/data/, written by scripts/13_app_data.R.
 # Styles are in www/styles.css; transfer symbols, vehicles and highlighting in www/transfers.js;
 # the two matrices and the tab switch in www/matrices.js.
 #===========================================================

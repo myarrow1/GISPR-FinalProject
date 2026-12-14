@@ -12,9 +12,9 @@ How transfers work at night (18:00 to 06:00) on King County Metro and Sound Tran
 |---|---|
 | `index.qmd` | The Quarto notebook. Render it (RStudio's Render button, or `quarto render`) to update `docs/index.html`. |
 | `GISPR_test_code.R` | My early exploration of the GTFS data (reproduced in the notebook). |
-| `scripts/` | The data pipeline, run in order: 01, 02, 03, 04, 04b, 05, 06, 08, 09, 10, 11, 12, then 07. |
+| `scripts/` | The data pipeline, run in order: 01, 02, 03, 04, 04b, 05, 06, 08, 09, 10, 11, 12, 13 (there is no 07). |
 | `R/` | Shared functions: GTFS helpers, transfer settings, stop hubs, and the C++ search code. |
-| `app/` | The Shiny dashboard. `app/data/` is the data it reads, written by `scripts/07_app_data.R`. |
+| `app/` | The Shiny dashboard. `app/data/` is the data it reads, written by `scripts/13_app_data.R`. |
 | `deploy/deploy_shinyapps.R` | Deploys `app/` to shinyapps.io. |
 | `notebook/` | Helpers for the notebook: tab screenshots and the post-render clean-up. |
 | `images/` | Dashboard screenshots used in the notebook. |

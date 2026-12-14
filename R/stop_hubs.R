@@ -5,7 +5,7 @@
 # chain of such stops (e.g. the four corners of an intersection), form a hub.
 # Each Link station is its own hub, whatever its platforms' spacing.
 #
-# Used by scripts/07_app_data.R (transfer symbols) and scripts/08_od_points.R
+# Used by scripts/13_app_data.R (transfer symbols) and scripts/08_od_points.R
 # (travel-time origins and destinations).
 #===========================================================
 
